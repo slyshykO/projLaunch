@@ -40,7 +40,7 @@ module Help =
         Print.println "Usage: build <subcommand> [options]"
         Print.println ""
         Print.println "Available subcommands:"
-        Print.println "  self-build    Rebuild the build helper (via build.bat)"
+        Print.println "  self-build    Rebuild the build helper (via make.bat)"
         Print.println "  build         Build the app in debug mode (default)"
         Print.println "                --release also builds both Git servers and creates the release ZIP"
         Print.println "  run           Build and run the app (--release for release mode)"
@@ -52,7 +52,7 @@ module Help =
         Print.println "  set-version X.Y.Z  Increase the release version, commit, tag vX.Y.Z and push commit/tags"
         Print.println "                     Requires main and a clean Git checkout"
         Print.println "  version       Print the current Git version without changing files"
-        Print.println "  clean         Clean all projects/configurations, including the helper (via build.bat)"
+        Print.println "  clean         Clean all projects/configurations, including the helper (via make.bat)"
         Print.println "  test          Reserved for test workflow"
         Print.println "  update        Update dependencies"
         Print.println "  build-daisyui Build local Feliz.DaisyUI"
@@ -377,7 +377,7 @@ module Build =
             AppResult.Failure
 
     let clean () =
-        Print.printlnRed "Run build.bat clean so the build helper is not running while its own artifacts are removed."
+        Print.printlnRed "Run make.bat clean so the build helper is not running while its own artifacts are removed."
         AppResult.Failure
 
 module Main =
@@ -444,7 +444,7 @@ module Main =
     let main argv =
         match SelfBuild.selfCheck () with
         | SelfBuild.NeedToRebuild ->
-            Print.printlnRed "Self-build is required. Run build.bat to rebuild the helper."
+            Print.printlnRed "Self-build is required. Run make.bat to rebuild the helper."
             AppResult.NeedToRebuild
         | SelfBuild.AllGood ->
             if Args.subCommand argv = Some Args.SubCommand.Version then

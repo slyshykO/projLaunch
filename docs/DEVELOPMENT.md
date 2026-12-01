@@ -70,22 +70,22 @@ before adding a `join` component to the UI.
 The repo also includes a custom Windows helper:
 
 ```powershell
-.\build.bat self-build
-.\build.bat build
-.\build.bat build --release
-.\build.bat publish
-.\build.bat publish --wsl-distro Ubuntu
-.\build.bat run
-.\build.bat run --release
-.\build.bat clean
-.\build.bat update
-.\build.bat build-daisyui
-.\build.bat build-git-server
-.\build.bat build-git-server ubuntu22 --release
-.\build.bat build-git-server ubuntu22 --release --wsl-distro Ubuntu
-.\build.bat version
-.\build.bat set-version 0.5.2
-.\build.bat help
+.\make.bat self-build
+.\make.bat build
+.\make.bat build --release
+.\make.bat publish
+.\make.bat publish --wsl-distro Ubuntu
+.\make.bat run
+.\make.bat run --release
+.\make.bat clean
+.\make.bat update
+.\make.bat build-daisyui
+.\make.bat build-git-server
+.\make.bat build-git-server ubuntu22 --release
+.\make.bat build-git-server ubuntu22 --release --wsl-distro Ubuntu
+.\make.bat version
+.\make.bat set-version 0.5.2
+.\make.bat help
 ```
 
 What these do:
@@ -142,7 +142,7 @@ Add the following setting to the local `.cargo/config.toml` when needed:
 incremental = false
 ```
 
-This setting applies to `build.bat build/run`, npm/Tauri and direct Cargo commands
+This setting applies to `make.bat build/run`, npm/Tauri and direct Cargo commands
 started inside the repository. Cargo still skips unchanged packages and reuses
 compiled dependencies; parallel compilation is unchanged. Recompiling a changed
 Rust crate may take longer because its internal incremental cache is disabled.
@@ -248,7 +248,7 @@ with `set-version X.Y.Z` first. Only files tracked by Git participate in version
 
 ### Build Helper Lifecycle
 
-`build.bat` also publishes the helper automatically when its executable is missing.
+`make.bat` also publishes the helper automatically when its executable is missing.
 The helper checks embedded hashes of its sources, project files, and build configuration
 at startup. If those inputs have changed, the batch file rebuilds it and retries the
 original command once. Self-publishing requires the Windows Native AOT build tools
@@ -256,7 +256,7 @@ original command once. Self-publishing requires the Windows Native AOT build too
 
 ### Cleaning Artifacts
 
-Run `.\build.bat clean` to remove build artifacts for all projects and all
+Run `.\make.bat clean` to remove build artifacts for all projects and all
 configurations, frameworks and target platforms. This includes Rust `target`
 trees (the app, Git workspace and repository root), .NET `bin`/`obj` and test
 results, Fable output, frontend `dist`/`dist-ssr` and Vite caches, copied Git
@@ -274,7 +274,7 @@ run `powershell.exe -NoProfile -File scripts/clean.ps1 -WhatIf`.
 
 ### First Build and Output Paths
 
-After cloning, run `.\build.bat build` with the prerequisites above installed.
+After cloning, run `.\make.bat build` with the prerequisites above installed.
 The command restores npm dependencies, including the build tools, before starting
 Tauri. The frontend build then restores the local .NET tools and Paket dependencies.
 If npm restore fails, the build stops before starting Tauri.

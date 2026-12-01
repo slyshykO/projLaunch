@@ -53,10 +53,10 @@ Run commands from the repository root. Install Node/npm, Git, Rust, the SDK sele
 - `npm ci`, `dotnet tool restore`, `dotnet paket restore`: restore dependencies.
 - `npm run tauri dev`: start desktop development; `npm run dev`: frontend watch mode.
 - `npm run build`: compile frontend into `dist/` and prepare the release Git sidecar.
-- `.\build.bat build`: build the debug desktop app; append `--release` for release.
-- `.\build.bat run`: build and launch the app.
+- `.\make.bat build`: build the debug desktop app; append `--release` for release.
+- `.\make.bat run`: build and launch the app.
 
-Before committing implementation changes, prefer a standard build entry point that runs version synchronization: `.\build.bat build` for the desktop app or `npm run build` for the frontend. If using direct compiler commands for targeted validation, run `npm run gen:version` first so the build includes current Git version metadata. Do not bypass version hooks just to keep manifests unchanged.
+Before committing implementation changes, prefer a standard build entry point that runs version synchronization: `.\make.bat build` for the desktop app or `npm run build` for the frontend. If using direct compiler commands for targeted validation, run `npm run gen:version` first so the build includes current Git version metadata. Do not bypass version hooks just to keep manifests unchanged.
 
 Version hooks may edit tracked manifests and lockfiles or commit cleanup of stale `.dirty` suffixes; review `git status` afterward and include all resulting project-version changes in the requested commit.
 

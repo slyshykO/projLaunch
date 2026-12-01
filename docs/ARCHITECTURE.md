@@ -33,7 +33,7 @@ changed files and diff views.
 - `src-tauri/src/storage/` - SQLite worker, project queries, schema migration and legacy import
 - `src-tauri/migrations/` - versioned SQL schema
 - `src-test/` - xUnit test project
-- `build/` - custom F# build helper used by `build.bat`
+- `build/` - custom F# build helper used by `make.bat`
 - `serde-probe-lib/` - standalone serialization probe library
 - `docs/` - user guides and technical reference
 - `blueprints/` - plans, their implementation records, future backlog and frozen historical handoff

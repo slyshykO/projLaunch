@@ -17,7 +17,7 @@ From the repository root:
 
 ```powershell
 npm run build:git-server
-# Windows build helper: .\build.bat build-git-server [--release]
+# Windows build helper: .\make.bat build-git-server [--release]
 cargo test --manifest-path crates/Cargo.toml --workspace --all-features --locked
 cargo clippy --manifest-path crates/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings
 cargo build --manifest-path src-tauri/Cargo.toml --locked
@@ -27,11 +27,11 @@ cargo build --manifest-path src-tauri/Cargo.toml --locked
 sidecar before compiling Fable and Vite. The implementation in `build/GitServer.fs` honors
 `TAURI_ENV_TARGET_TRIPLE`, uses an explicit target/output directory, and places
 the binary in `src-tauri/binaries/project-launch-git-server-<target>[.exe]`. The npm command invokes
-`build.bat build-git-server`, forwarding arguments such as `--release`. The batch
+`make.bat build-git-server`, forwarding arguments such as `--release`. The batch
 script rebuilds the F# helper when needed. Tauri's
 `bundle.externalBin` copies it next to the app. Generated binaries are ignored.
 Direct Cargo builds of the Tauri host require `npm run build:git-server` first.
-The portable ZIP made by `build.bat publish` (also `build.bat build --release`)
+The portable ZIP made by `make.bat publish` (also `make.bat build --release`)
 contains `projLaunch.exe` at its root and both target-suffixed Git servers under
 `binaries/`. Runtime lookup prefers `binaries/project-launch-git-server-<target>[.exe]`
 next to the GUI, then tries the legacy adjacent `project-launch-git-server[.exe]`,
@@ -40,9 +40,9 @@ then the source checkout. Missing-server errors report all attempted paths.
 ### Ubuntu 22.04 binary from Windows/WSL
 
 ```powershell
-.\build.bat build-git-server ubuntu22 --release
+.\make.bat build-git-server ubuntu22 --release
 # Optional: choose an installed WSL distribution instead of its default.
-.\build.bat build-git-server ubuntu22 --release --wsl-distro Ubuntu
+.\make.bat build-git-server ubuntu22 --release --wsl-distro Ubuntu
 # The npm wrapper also forwards these options.
 npm run build:git-server -- ubuntu22 --release
 ```

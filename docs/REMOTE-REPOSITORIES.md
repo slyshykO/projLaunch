@@ -18,7 +18,7 @@ or manually configured server address is needed.
 The distribution must have Git on its normal executable search path and support
 the bundled x86_64 glibc Linux binary (Ubuntu 22.04 or compatible). The portable
 ZIP includes it. For development, build it once using
-`build.bat build-git-server ubuntu22 --release`; debug GUI builds reuse this file.
+`make.bat build-git-server ubuntu22 --release`; debug GUI builds reuse this file.
 
 On first Git use, the launcher checks the installed binary's SHA-256, version and
 protocol. If missing or different, it transfers its bundled binary into

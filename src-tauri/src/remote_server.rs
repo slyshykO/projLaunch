@@ -44,7 +44,7 @@ pub(crate) fn find_binary(executable: &Path, development: &Path) -> Result<PathB
         development.join("binaries").join(FILENAME),
     ];
     candidates.iter().find(|p| p.is_file()).cloned().with_context(|| format!(
-        "Linux Git server is unavailable (checked {}). Build it with build.bat build-git-server ubuntu22 --release",
+        "Linux Git server is unavailable (checked {}). Build it with make.bat build-git-server ubuntu22 --release",
         candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
     ))
 }

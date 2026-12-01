@@ -55,7 +55,7 @@ let private describe root options =
     let releaseTags = tags root |> Array.filter (releaseVersionFromTag >> Option.isSome)
 
     if Array.isEmpty releaseTags then
-        failwith "No release tag found. Run build.bat set-version X.Y.Z first."
+        failwith "No release tag found. Run make.bat set-version X.Y.Z first."
 
     let matches =
         releaseTags |> Array.collect (fun tag -> [| "--match"; tag |]) |> Array.toList

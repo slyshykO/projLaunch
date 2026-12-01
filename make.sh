@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Linux/Ubuntu counterpart of build.bat: builds the F# build helper and runs it.
+# Linux/Ubuntu counterpart of make.bat: builds the F# build helper and runs it.
 #
-# Usage: ./build.sh <subcommand> [options]   (see ./build.sh help)
-#        ./build.sh self-build               rebuild the build helper only
-#        ./build.sh clean                    remove generated artifacts (needs pwsh)
+# Usage: ./make.sh <subcommand> [options]   (see ./make.sh help)
+#        ./make.sh self-build               rebuild the build helper only
+#        ./make.sh clean                    remove generated artifacts (needs pwsh)
 
 set -u
 
@@ -46,7 +46,7 @@ BUILD_EXE="$PROJECT_DIR/bin/Release/$PROJECT_FRAMEWORK/$PROJECT_RUNTIME/publish/
 
 self_build() {
     REBUILT=1
-    # Unlike build.bat this does not use NativeAOT, which would require clang and zlib headers.
+    # Unlike make.bat this does not use NativeAOT, which would require clang and zlib headers.
     dotnet publish \
         "$PROJECT_DIR/$PROJECT_NAME.fsproj" \
         --configuration Release -f "$PROJECT_FRAMEWORK" --tl:on --sc --runtime "$PROJECT_RUNTIME" \

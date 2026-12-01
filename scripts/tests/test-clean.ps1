@@ -19,7 +19,7 @@ function Invoke-Clean {
     Push-Location $outside
     try {
         # Use the actual public entry point from another working directory.
-        & (Join-Path $fixture 'build.bat') clean | Out-Host
+        & (Join-Path $fixture 'make.bat') clean | Out-Host
         return $LASTEXITCODE
     } finally {
         Pop-Location
@@ -36,7 +36,7 @@ function New-Junction([string] $RelativePath, [string] $Destination) {
 try {
     [void] [System.IO.Directory]::CreateDirectory($outside)
     Write-Fixture 'scripts/placeholder'
-    Copy-Item -LiteralPath (Join-Path $projectRoot 'build.bat') -Destination (Join-Path $fixture 'build.bat')
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'make.bat') -Destination (Join-Path $fixture 'make.bat')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../clean.ps1') -Destination (Join-Path $fixture 'scripts/clean.ps1')
 
     $preserved = @('package.json', 'package-lock.json', 'Cargo.lock', '.git/config',

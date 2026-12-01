@@ -455,3 +455,22 @@ manifests/lockfiles до `0.5.2+9.g0dbf355.dirty`; изменения сохра
 `git diff --check` с `cr-at-eol` для существующих Windows-окончаний строк прошёл.
 
 **Ограничения.** Release desktop-сборка и ручной запуск GUI не проверялись.
+
+### Переименование build entry points — выполнено 01.12.2026
+
+**Результат и решения.** Корневые скрипты переименованы в `make.bat` и
+`make.sh`; команды и внутренний проект `build/` сохранены. Обновлены npm-обёртка,
+входы self-build, сообщения, тестовые fixtures и актуальная документация.
+Исторические записи проверок и frozen handoff сохранены без изменений.
+
+**Проверки.** Выполнены Fantomas и `cargo fmt`; `bash -n make.sh`,
+`dotnet fsi --exec build/scripts/SelfBuild.Tests.fsx` и
+`node scripts/run-build.mjs help` прошли. Последняя команда успешно пересобрала
+helper и запустила его через `make.sh` вне sandbox после зависания MSBuild
+в sandbox. `git diff --check` с `cr-at-eol` прошёл.
+Перед коммитом также прошёл стандартный `npm run build`: release Git sidecar,
+Fable/Vite и синхронизация версии `0.5.4+6.gfeb0138.dirty`.
+В коммит включены все семь manifests/lockfiles с этой версией и уже
+присутствовавшее обновление npm lockfile для glob 15 и path-scurry 4.
+
+**Ограничения.** Windows entry point и полная desktop-сборка не запускались.

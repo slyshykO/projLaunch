@@ -71,8 +71,8 @@ module private Internal =
 
         visitProject projectFilePath
         addExisting (Path.Combine(projectDir, "scripts", "genhashes.fsx"))
-        addExisting (Path.Combine(projectDir, "..", "build.bat"))
-        addExisting (Path.Combine(projectDir, "..", "build.sh"))
+        addExisting (Path.Combine(projectDir, "..", "make.bat"))
+        addExisting (Path.Combine(projectDir, "..", "make.sh"))
         inputs |> Seq.sort |> Seq.toList
 
 let private fileHash (filePath: string) =
