@@ -256,8 +256,9 @@ original command once. Self-publishing requires the Windows Native AOT build too
 
 ### Cleaning Artifacts
 
-Run `.\make.bat clean` to remove build artifacts for all projects and all
-configurations, frameworks and target platforms. This includes Rust `target`
+Run `.\make.bat clean` on Windows or `./make.sh clean` on Linux/Ubuntu to remove
+build artifacts for all projects and all configurations, frameworks and target
+platforms. This includes Rust `target`
 trees (the app, Git workspace and repository root), .NET `bin`/`obj` and test
 results, Fable output, frontend `dist`/`dist-ssr` and Vite caches, copied Git
 sidecars, generated Tauri schemas and Serde codecs, and local DaisyUI build/package
@@ -265,12 +266,16 @@ output. Project discovery also includes nested projects and Paket source checkou
 Installed dependencies (`node_modules`, Paket sources and global package caches),
 source files, lockfiles and application data are preserved.
 
-Cleaning runs directly in Windows PowerShell before starting the build helper;
-it needs no .NET SDK, Rust or npm and also deletes the helper's own `bin`/`obj`.
+Cleaning runs directly in Windows PowerShell on Windows, or Bash with standard
+system utilities on Linux (no PowerShell required), before starting the build helper.
+It needs no .NET SDK, Rust or npm and also deletes the helper's own `bin`/`obj`.
 The next build republishes the helper automatically. Close running builds,
-watchers and the app first: failures to remove locked files are reported with a
+watchers and the app first: removal failures (permissions or Windows file locks) are reported with a
 nonzero exit code, while other output trees are still cleaned. For a preview,
-run `powershell.exe -NoProfile -File scripts/clean.ps1 -WhatIf`.
+run `powershell.exe -NoProfile -File scripts/clean.ps1 -WhatIf` on Windows or
+`./make.sh clean --dry-run` on Linux. Directory links are not followed during
+project discovery or deletion; outputs beneath linked parent directories are
+rejected with a nonzero exit code.
 
 ### First Build and Output Paths
 

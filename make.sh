@@ -3,7 +3,7 @@
 #
 # Usage: ./make.sh <subcommand> [options]   (see ./make.sh help)
 #        ./make.sh self-build               rebuild the build helper only
-#        ./make.sh clean                    remove generated artifacts (needs pwsh)
+#        ./make.sh clean [--dry-run]        remove generated artifacts without build tools
 
 set -u
 
@@ -20,21 +20,19 @@ esac
 
 cd "$ROOT_DIR" || exit 1
 
+# Clean before checking the SDK or loading the helper so its own bin/obj can
+# also be removed, including on machines without any build tools installed.
+if [ "${1:-}" = "clean" ]; then
+    shift
+    exec bash "$ROOT_DIR/scripts/clean.sh" "$@"
+fi
+
 # Build-time tools such as the Serde.FS.Json generator target net9.0; let them run on newer runtimes.
 export DOTNET_ROLL_FORWARD="${DOTNET_ROLL_FORWARD:-Major}"
 
 if ! command -v dotnet >/dev/null 2>&1; then
     echo "dotnet SDK was not found on PATH. Install the SDK selected by global.json." >&2
     exit 1
-fi
-
-# Clean before loading the helper so its own bin/obj can also be removed.
-if [ "${1:-}" = "clean" ]; then
-    if ! command -v pwsh >/dev/null 2>&1; then
-        echo "Cleaning requires PowerShell (pwsh). Install it, e.g. 'sudo snap install powershell --classic'." >&2
-        exit 1
-    fi
-    exec pwsh -NoProfile -File "$ROOT_DIR/scripts/clean.ps1"
 fi
 
 # Match the build helper to the SDK selected by global.json.

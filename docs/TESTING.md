@@ -52,6 +52,11 @@ dotnet fsi --exec build/scripts/GitServerProcess.Tests.fsx
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/tests/test-clean.ps1
 ```
 
+On Linux, run `node scripts/tests/test-clean.mjs`. It exercises `make.sh clean`
+in a temporary repository with no build tools or PowerShell on PATH, covering
+artifact discovery, preserved dependencies/data, preview, repeated cleanup,
+symlink protection and continuing after a removal failure.
+
 The versioning checks create an isolated repository and a local bare remote. They
 cover release guards (`main`, clean index/worktree, untracked and version-only
 changes), commit/tag publication, and recovery from branch or tag push failures.
