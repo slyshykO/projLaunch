@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "git-client"
-version = "0.5.4+11.gfa5f79d.dirty"
+version = "0.5.4+11.gfa5f79d"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1274,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "git-discovery"
-version = "0.5.4+11.gfa5f79d.dirty"
+version = "0.5.4+11.gfa5f79d"
 dependencies = [
  "anyhow",
  "jsonc-parser",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "git-protocol"
-version = "0.5.4+11.gfa5f79d.dirty"
+version = "0.5.4+11.gfa5f79d"
 dependencies = [
  "serde",
 ]
@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "projlaunch"
-version = "0.5.4+11.gfa5f79d.dirty"
+version = "0.5.4+11.gfa5f79d"
 dependencies = [
  "anyhow",
  "fs-err",
