@@ -98,6 +98,36 @@ edge, using arrow keys (Shift for larger steps), Home/End, or double-click to re
 Sidebar width, visibility, filter and tree expansion remain local to the mounted
 tab; they are not saved across restarts. File panels adapt to the remaining width.
 
+Use **New branch** to create a branch at HEAD, **From selected commit** for the
+commit being inspected, or the arrow beside a branch for **Create branch here**.
+Enter a name and choose whether to switch immediately. A remote branch's menu
+offers **Create tracking branch**, with an editable local name and the remote
+branch recorded as its upstream. These actions use the currently loaded commit;
+they do not fetch. An unborn repository needs a first commit or an existing branch
+tip before creating another branch. Creating a branch also works from detached HEAD.
+
+The arrow menu's **Switch** action opens a confirmation showing the repository,
+current branch, destination and uncommitted path count. Compatible local changes
+carry over. Git refuses changes that would overwrite tracked, untracked or ignored
+files. No automatic stash, merge or discard is performed. Resolve conflicts or
+commit/stash work with Git before retrying when necessary. Active merge, rebase,
+cherry-pick, revert or bisect operations must be finished or aborted first.
+
+**Delete** removes a local branch after confirmation. Safe deletion requires it
+to be merged into its upstream, or HEAD if it has no upstream. The separate
+**Force delete** checkbox permits unmerged deletion and warns about unreachable
+commits. The current branch and branches used by other worktrees are protected.
+Remote branches are not deleted from this menu.
+
+Branch actions share the write guard with staging and commits. The app refreshes
+branches, history, status and any open working diff after success or failure,
+retaining commit selections, compatible diff selections and commit-message drafts.
+An error can occur after Git has changed the repository; inspect the refreshed
+state before retrying. Actions are never retried automatically. If HEAD changed
+since opening a confirmation, cancel and reopen it. Closing and reopening a tab
+still waits for its pending write and retains the result for this app session.
+The same commands run on the repository's local, WSL or SSH endpoint.
+
 Select a commit row (or focus its subject and press Enter/Space) to load changed
 files through the Git server. The file panel shows change types and old/new paths
 for renames. Parents are shown as `parent: abc123,def456`. Merge commits initially

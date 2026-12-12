@@ -80,6 +80,330 @@ async fn commit_params(client: &Client, repo: &str, message: &str) -> Value {
     })
 }
 
+async fn branch_params(client: &Client, repo: &str, action: Value) -> Value {
+    let status = request(client, "git.status", json!({"repoId":repo})).await;
+    json!({"repoId":repo, "operationId":uuid::Uuid::new_v4().to_string(),
+        "expectedHead":status["head"], "expectedBranch":status["branch"], "action":action})
+}
+
+async fn branch_action(client: &Client, repo: &str, action: Value) -> anyhow::Result<Value> {
+    client
+        .call(
+            "git.branchAction",
+            &branch_params(client, repo, action).await,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn branch_creation_switching_and_tracking_preserve_local_changes() {
+    let f = Fixture::new();
+    f.write("partial", "base\n");
+    let head = f.commit("Base");
+    f.git(&["branch", "old"]);
+    f.write("other", "new commit\n");
+    let tip = f.commit("Tip");
+    f.write("partial", "staged\n");
+    f.git(&["add", "partial"]);
+    f.write("partial", "unstaged\n");
+    f.write("untracked", "keep\n");
+    let index = f.git(&["write-tree"]);
+    let (client, repo) = f.connect().await;
+    assert_eq!(
+        branch_action(
+            &client,
+            &repo,
+            json!({"kind":"create", "name":"feature/нове@home", "startOid":head, "checkout":false})
+        )
+        .await
+        .unwrap(),
+        true
+    );
+    assert_eq!(f.git(&["rev-parse", "feature/нове@home"]), head);
+    assert_eq!(f.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(
+        branch_action(
+            &client,
+            &repo,
+            json!({"kind":"create", "name":"working", "startOid":tip, "checkout":true})
+        )
+        .await
+        .unwrap(),
+        true
+    );
+    assert_eq!(f.git(&["symbolic-ref", "--short", "HEAD"]), "working");
+    assert_eq!(f.git(&["write-tree"]), index);
+    assert_eq!(
+        fs::read_to_string(f.path().join("partial")).unwrap(),
+        "unstaged\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.path().join("untracked")).unwrap(),
+        "keep\n"
+    );
+    branch_action(
+        &client,
+        &repo,
+        json!({"kind":"switch", "name":"main", "expectedOid":tip}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.git(&["write-tree"]), index);
+
+    f.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://example.invalid/repo.git",
+    ]);
+    f.git(&["update-ref", "refs/remotes/origin/topic", &tip]);
+    for (name, checkout) in [("tracking", false), ("tracking-switch", true)] {
+        branch_action(&client, &repo, json!({"kind":"create", "name":name, "startOid":tip, "trackingRef":"refs/remotes/origin/topic", "checkout":checkout})).await.unwrap();
+        assert_eq!(f.git(&["rev-parse", &format!("{name}@{{upstream}}")]), tip);
+        assert_eq!(
+            f.git(&["config", &format!("branch.{name}.merge")]),
+            "refs/heads/topic"
+        );
+    }
+    assert_eq!(f.git(&["write-tree"]), index);
+    let error = branch_action(&client, &repo, json!({"kind":"create", "name":"stale-remote", "startOid":head, "trackingRef":"refs/remotes/origin/topic", "checkout":true})).await.unwrap_err();
+    assert!(error.to_string().contains("Remote branch changed"));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn branch_switch_refuses_overwrites_and_failed_create_is_transactional() {
+    let f = Fixture::new();
+    f.write("tracked", "base\n");
+    f.write(".gitignore", "ignored\n");
+    let head = f.commit("Base");
+    f.git(&["switch", "-c", "target"]);
+    f.write("tracked", "target\n");
+    f.write("untracked", "target\n");
+    f.write("ignored", "target\n");
+    f.git(&["add", "-f", "ignored"]);
+    let tip = f.commit("Target");
+    f.git(&["switch", "main"]);
+    let (client, repo) = f.connect().await;
+    for path in ["tracked", "untracked", "ignored"] {
+        f.write(path, "precious local work\n");
+        let index = f.git(&["write-tree"]);
+        for action in [
+            json!({"kind":"switch", "name":"target", "expectedOid":tip}),
+            json!({"kind":"create", "name":"not-created", "startOid":tip, "checkout":true}),
+        ] {
+            let error = branch_action(&client, &repo, action).await.unwrap_err();
+            assert!(error.to_string().contains("overwritten"), "{error}");
+            assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+            assert_eq!(f.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+            assert_eq!(f.git(&["write-tree"]), index);
+            assert_eq!(
+                fs::read_to_string(f.path().join(path)).unwrap(),
+                "precious local work\n"
+            );
+            assert!(f.git(&["branch", "--list", "not-created"]).is_empty());
+        }
+        if path == "tracked" {
+            f.write(path, "base\n");
+        } else {
+            fs::remove_file(f.path().join(path)).unwrap();
+        }
+    }
+    branch_action(
+        &client,
+        &repo,
+        json!({"kind":"switch", "name":"target", "expectedOid":tip}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(f.path().join("tracked")).unwrap(),
+        "target\n"
+    );
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), tip);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn branch_delete_requires_merge_or_explicit_force_and_protects_worktrees() {
+    let f = Fixture::new();
+    f.write("file", "base\n");
+    let head = f.commit("Base");
+    f.git(&["branch", "merged"]);
+    f.git(&["switch", "-c", "unmerged"]);
+    f.write("file", "topic\n");
+    let topic = f.commit("Topic");
+    f.git(&["switch", "main"]);
+    let (client, repo) = f.connect().await;
+    let deletion = |name: &str, oid: &str, force| json!({"kind":"delete", "name":name, "expectedOid":oid, "force":force});
+    branch_action(&client, &repo, deletion("merged", &head, false))
+        .await
+        .unwrap();
+    assert!(f.git(&["branch", "--list", "merged"]).is_empty());
+    let error = branch_action(&client, &repo, deletion("unmerged", &topic, false))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not fully merged"), "{error}");
+    assert_eq!(f.git(&["rev-parse", "unmerged"]), topic);
+    branch_action(&client, &repo, deletion("unmerged", &topic, true))
+        .await
+        .unwrap();
+    assert!(f.git(&["branch", "--list", "unmerged"]).is_empty());
+    assert!(
+        branch_action(&client, &repo, deletion("main", &head, true))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("current branch")
+    );
+    let worktree = TempDir::new().unwrap();
+    f.git(&[
+        "worktree",
+        "add",
+        "-b",
+        "linked",
+        worktree.path().to_str().unwrap(),
+    ]);
+    for action in [
+        deletion("linked", &head, true),
+        json!({"kind":"switch", "name":"linked", "expectedOid":head}),
+    ] {
+        assert!(branch_action(&client, &repo, action).await.is_err());
+        assert_eq!(f.git(&["rev-parse", "linked"]), head);
+        assert_eq!(f.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    }
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn branch_actions_reject_stale_snapshots_invalid_names_and_busy_repositories() {
+    let f = Fixture::new();
+    f.write("file", "base\n");
+    let head = f.commit("Base");
+    f.git(&["branch", "other"]);
+    let (client, repo) = f.connect().await;
+    let create =
+        |name: &str| json!({"kind":"create", "name":name, "startOid":head, "checkout":false});
+    for name in [
+        "", "-force", "HEAD", "@{-1}", "bad name", "a..b", "a.lock", "a\0b",
+    ] {
+        assert!(
+            branch_action(&client, &repo, create(name)).await.is_err(),
+            "{name}"
+        );
+    }
+    assert!(branch_action(&client, &repo, create("main")).await.is_err());
+    let params = branch_params(&client, &repo, create("stale")).await;
+    f.git(&["switch", "other"]);
+    let error = client
+        .call::<_, Value>("git.branchAction", &params)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("HEAD or branch changed"));
+    f.write("file", "next\n");
+    let tip = f.commit("Next");
+    for action in [
+        json!({"kind":"switch", "name":"main", "expectedOid":tip}),
+        json!({"kind":"delete", "name":"main", "expectedOid":tip, "force":true}),
+    ] {
+        assert!(
+            branch_action(&client, &repo, action)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Branch changed")
+        );
+    }
+    for marker in [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "BISECT_LOG",
+    ] {
+        let path = f.path().join(".git").join(marker);
+        fs::write(&path, format!("{head}\n")).unwrap();
+        assert!(
+            branch_action(&client, &repo, create("busy"))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("operation in progress")
+        );
+        fs::remove_file(path).unwrap();
+    }
+    // Conflicted index without operation markers is also rejected.
+    let blob = f.git(&["rev-parse", "HEAD:file"]);
+    let input = format!(
+        "0 {}\tfile\n100644 {blob} 1\tfile\n100644 {blob} 2\tfile\n100644 {blob} 3\tfile\n",
+        "0".repeat(40)
+    );
+    use std::io::Write;
+    let mut child = Command::new("git")
+        .current_dir(f.path())
+        .args(["update-index", "--index-info"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(
+        branch_action(&client, &repo, create("conflicted"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Resolve all conflicts")
+    );
+    assert!(
+        f.git(&["branch", "--list", "stale", "busy", "conflicted"])
+            .is_empty()
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn branch_actions_handle_unborn_detached_and_locked_refs() {
+    let f = Fixture::new();
+    let (client, repo) = f.connect().await;
+    assert!(
+        branch_action(
+            &client,
+            &repo,
+            json!({"kind":"create", "name":"empty", "startOid":"", "checkout":true})
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(f.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    f.write("file", "base\n");
+    let head = f.commit("Base");
+    f.git(&["switch", "--detach", &head]);
+    f.write(".git/refs/heads/locked.lock", "external lock");
+    let create =
+        |name: &str| json!({"kind":"create", "name":name, "startOid":head, "checkout":true});
+    assert!(
+        branch_action(&client, &repo, create("locked"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("lock")
+    );
+    assert!(request(&client, "git.status", json!({"repoId":repo})).await["branch"].is_null());
+    branch_action(&client, &repo, create("rescued"))
+        .await
+        .unwrap();
+    assert_eq!(f.git(&["symbolic-ref", "--short", "HEAD"]), "rescued");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+    client.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn agent_messages_use_staged_or_all_diffs_without_mutating_repository() {

@@ -94,6 +94,7 @@ node scripts/tests/test-wsl-endpoints.mjs
 node scripts/tests/test-ssh-endpoints.mjs
 node scripts/tests/test-parent-navigation.mjs
 node scripts/tests/test-branches.mjs
+node scripts/tests/test-branch-actions.mjs
 node scripts/tests/test-storage-access.mjs
 node scripts/tests/test-logging.mjs
 ```
@@ -119,6 +120,13 @@ drafts and errors across tab closure. Real Git/RPC tests verify exact commit tre
 parents and messages, unborn/detached HEAD, partial/untracked changes, stale HEAD
 and branch, operation markers, index locks, identity, hooks and signing failures.
 The runner also tests stderr preservation when Git exits before reading stdin.
+Branch-action checks cover confirmation/cancel, name and stale-HEAD validation,
+local/WSL/SSH routing, write exclusion, delayed diffs, full refresh, errors and
+closed/reopened tabs. Real Git/RPC fixtures verify creation at an explicit commit,
+tracking setup with/without checkout, detached/unborn HEAD, dirty-index preservation,
+tracked/untracked/ignored overwrite refusal, transactional create-and-switch,
+safe/force deletion, current and linked-worktree protection, stale tips, operation
+markers, unresolved conflicts and external ref locks. No real remote is contacted.
 AI generation tests run fake Codex/Claude executables through real Git RPC and
 verify staged-only/all-change input, binary summaries, unchanged index/HEAD/worktree,
 agent failures, invalid output, concurrent repository changes and cancellation.

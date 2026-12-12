@@ -75,40 +75,48 @@ let Panel (tab: RepositoryTab) (dispatch: Msg -> unit) =
     let row (branch: GitProtocol.Branch) (label: string) (depth: int) =
         let selected = selectedRef = Some branch.refName && selectedOid = Some branch.oid
 
-        Html.button
+        let navigation =
+            Html.button
+                [
+                    prop.key branch.refName
+                    prop.type' "button"
+                    prop.className "branch-row"
+                    prop.style [ style.paddingLeft (12 + depth * 14) ]
+                    prop.custom ("data-current", branch.isCurrent)
+                    prop.ariaPressed selected
+                    if branch.isCurrent then
+                        prop.custom ("aria-current", "true")
+                    prop.ariaLabel $"Show branch {branch.name} in history"
+                    prop.title (
+                        branch.refName
+                        + "\n"
+                        + branch.oid
+                        + (branch.upstream
+                           |> Option.map (fun upstream -> "\nTracks " + upstream)
+                           |> Option.defaultValue "")
+                        + (branch.tracking
+                           |> Option.map (fun tracking -> " · " + tracking)
+                           |> Option.defaultValue "")
+                    )
+                    prop.onClick (fun _ ->
+                        setSelectedRef (Some branch.refName)
+                        dispatch (NavigateToBranch(tab.id, branch.refName)))
+                    prop.children
+                        [
+                            Html.span [ prop.className "branch-dot"; prop.ariaHidden true ]
+                            Html.span [ prop.className "branch-name"; prop.text label ]
+                            if branch.isCurrent then
+                                Html.span [ prop.className "branch-current-label"; prop.text "current" ]
+                            elif branch.tracking.IsSome then
+                                Html.span [ prop.className "branch-tracking"; prop.text branch.tracking.Value ]
+                        ]
+                ]
+
+        Html.div
             [
                 prop.key branch.refName
-                prop.type' "button"
-                prop.className "branch-row"
-                prop.style [ style.paddingLeft (12 + depth * 14) ]
-                prop.custom ("data-current", branch.isCurrent)
-                prop.ariaPressed selected
-                if branch.isCurrent then
-                    prop.custom ("aria-current", "true")
-                prop.ariaLabel $"Show branch {branch.name} in history"
-                prop.title (
-                    branch.refName
-                    + "\n"
-                    + branch.oid
-                    + (branch.upstream
-                       |> Option.map (fun upstream -> "\nTracks " + upstream)
-                       |> Option.defaultValue "")
-                    + (branch.tracking
-                       |> Option.map (fun tracking -> " · " + tracking)
-                       |> Option.defaultValue "")
-                )
-                prop.onClick (fun _ ->
-                    setSelectedRef (Some branch.refName)
-                    dispatch (NavigateToBranch(tab.id, branch.refName)))
-                prop.children
-                    [
-                        Html.span [ prop.className "branch-dot"; prop.ariaHidden true ]
-                        Html.span [ prop.className "branch-name"; prop.text label ]
-                        if branch.isCurrent then
-                            Html.span [ prop.className "branch-current-label"; prop.text "current" ]
-                        elif branch.tracking.IsSome then
-                            Html.span [ prop.className "branch-tracking"; prop.text branch.tracking.Value ]
-                    ]
+                prop.className "branch-row-actions"
+                prop.children [ navigation; BranchActions.RowActions tab branch dispatch ]
             ]
 
     let rec rows (section: string) (path: string) (depth: int) (entries: GitProtocol.Branch array) =
@@ -358,8 +366,14 @@ let Panel (tab: RepositoryTab) (dispatch: Msg -> unit) =
                                 prop.ariaValueNow width
                             ]
                     panelHeading
+                    match tab.branchDialog with
+                    | Some draft -> BranchActions.Dialog tab draft dispatch
+                    | None -> ()
                     if not hidden then
+                        BranchActions.Toolbar tab dispatch
                         filterControls ()
+
+                        BranchActions.Outcome tab
 
                         branchList ()
 

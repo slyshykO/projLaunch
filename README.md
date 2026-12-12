@@ -11,6 +11,7 @@ WSL and SSH repositories from one interface.
 - See which project repositories have uncommitted changes.
 - Browse commit history with a graph, branch and tag labels, and navigation to parent commits.
 - Find local and remote branches and inspect their latest commits.
+- Create local and tracking branches, switch branches and confirm safe or force deletion.
 - View changed files, unified diffs and staged, unstaged or untracked changes.
 - Stage or unstage whole files individually, by selection or by file group.
 - Create commits from staged changes with a message and clear success/error feedback.
@@ -19,7 +20,7 @@ WSL and SSH repositories from one interface.
 - Receive automatic Git updates while keeping your selection and scroll position.
 - Restore tabs, selected commits, open diffs, file-panel sizes and loaded history after restarting.
 
-Git functionality currently covers viewing, monitoring and staging changes.
-Switching branches and remote synchronization are planned.
+Git functionality covers history, working changes, commits and branch management.
+Remote synchronization, stash and merge/rebase workflows are planned.
 
 [Documentation](docs/README.md) · [Development and plans](AGENTS.md)

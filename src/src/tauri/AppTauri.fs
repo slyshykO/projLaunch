@@ -122,6 +122,40 @@ module Git =
         : JS.Promise<GitProtocol.BranchList> =
         invoke endpoint "git_branches" [ "repoId" ==> repoId; "operationId" ==> operationId ]
 
+    let branchAction endpoint repoId operationId action expectedHead expectedBranch : JS.Promise<bool> =
+        let action =
+            match action with
+            | GitProtocol.CreateBranch(name, oid, tracking, checkout) ->
+                createObj
+                    [
+                        "kind" ==> "create"
+                        "name" ==> name
+                        "startOid" ==> oid
+                        "trackingRef" ==> tracking
+                        "checkout" ==> checkout
+                    ]
+            | GitProtocol.SwitchBranch(name, oid) ->
+                createObj [ "kind" ==> "switch"; "name" ==> name; "expectedOid" ==> oid ]
+            | GitProtocol.DeleteBranch(name, oid, force) ->
+                createObj
+                    [
+                        "kind" ==> "delete"
+                        "name" ==> name
+                        "expectedOid" ==> oid
+                        "force" ==> force
+                    ]
+
+        invoke
+            endpoint
+            "git_branch_action"
+            [
+                "repoId" ==> repoId
+                "operationId" ==> operationId
+                "action" ==> action
+                "expectedHead" ==> expectedHead
+                "expectedBranch" ==> expectedBranch
+            ]
+
     let log
         (endpoint: GitProtocol.Endpoint option)
         (repoId: string)

@@ -186,6 +186,7 @@ notifications have no side effects. Batch requests return `-32005`.
 | `repo.unsubscribe` | `subscriptionId` | whether a subscription was released |
 | `git.status` | `repoId`, `operationId` | HEAD/branch/upstream, ahead/behind, entries |
 | `git.branches` | `repoId`, `operationId` | all local/remote branch tips, current branch and HEAD |
+| `git.branchAction` | `repoId`, `operationId`, `expectedHead`, `expectedBranch`, `action` | `true` after a branch mutation succeeds |
 | `git.log` | `repoId`, `operationId`, optional `cursor`, `limit` | commits and optional `nextCursor` |
 | `git.diffFiles` | `repoId`, `operationId`, `target` | paths, rename source and status |
 | `git.diff` | `repoId`, `operationId`, `target`, `path` | text, binary/truncated/untracked flags |
@@ -228,6 +229,34 @@ The result also includes
 `head` and `currentBranch`: detached HEAD has no current branch, while an unborn
 branch has a name and no HEAD OID. The list reflects current refs and follows the
 usual cancellation, output and response-frame limits. It performs no checkout.
+
+`git.branchAction` is an additive protocol v1 capability with a tagged `action`:
+
+- `{ "kind": "create", "name": "feature", "startOid": "<full commit OID>", "trackingRef": null, "checkout": true }`
+- `{ "kind": "switch", "name": "feature", "expectedOid": "<reviewed branch OID>" }`
+- `{ "kind": "delete", "name": "feature", "expectedOid": "<reviewed branch OID>", "force": false }`
+
+Creation uses a literal name and a full commit OID. An optional `trackingRef`
+must be an existing `refs/remotes/...` branch at that OID; it configures direct
+upstream tracking. Non-tracking creation explicitly disables automatic tracking.
+Creation with checkout uses transactional `git switch -c`; a refused switch
+does not leave a new branch. Switching uses `--no-guess --no-overwrite-ignore`,
+without force, merge or stash. Local compatible changes remain intact; overwrites
+are rejected, including ignored files. Safe deletion uses `git branch -d`
+(merged into upstream, or HEAD without upstream); explicit force uses `-D`.
+Both preserve Git's protection for branches checked out in any worktree.
+
+All actions validate the reviewed HEAD/current branch and reject unresolved
+conflicts or active integration/bisect operations. Switch/delete additionally
+check the reviewed local tip; creation from a remote checks that remote tip.
+Literal names are validated with `check-ref-format --branch`, with options,
+`HEAD` and previous-checkout shorthand rejected before Git. Commands use argv,
+never shell interpolation. An unborn HEAD has no source commit for creation.
+External Git processes can still change state between checks and execution;
+Git owns filesystem/ref locks. Clients serialize their own writes per endpoint
+and worktree and must refresh after any result, including errors/cancellation,
+without automatically retrying a possibly completed operation. Reopen after
+reconnect and discard old repository IDs/history cursors as with other writes.
 
 History is topological across local branches, remote branches, commit tags and
 HEAD, with OID, parent OIDs, author name/email, ISO dates, subject and refs. A new

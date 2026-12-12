@@ -397,6 +397,12 @@ pub async fn git_project_status(
 }
 command!(git_log, LogParams, LogPage, "git.log");
 command!(git_branches, RepoParams, BranchList, "git.branches");
+command!(
+    git_branch_action,
+    BranchActionParams,
+    bool,
+    "git.branchAction"
+);
 command!(git_diff_files, DiffParams, Vec<DiffFile>, "git.diffFiles");
 command!(git_diff, PatchParams, Patch, "git.diff");
 command!(git_stage, IndexPathsParams, bool, "git.stage");

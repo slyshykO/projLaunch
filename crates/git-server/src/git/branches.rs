@@ -1,10 +1,143 @@
-use super::{Repo, runner::args};
+use super::{Repo, line, runner::args};
 use anyhow::{Context, Result, ensure};
-use git_protocol::{Branch, BranchList, Remote};
+use git_protocol::{Branch, BranchAction, BranchActionParams, BranchList, Remote};
 use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
 impl Repo {
+    pub async fn branch_action(
+        &self,
+        params: &BranchActionParams,
+        cancel: &CancellationToken,
+    ) -> Result<bool> {
+        let name = match &params.action {
+            BranchAction::Create { name, .. }
+            | BranchAction::Switch { name, .. }
+            | BranchAction::Delete { name, .. } => name,
+        };
+        // Validate a literal name, never Git's previous-checkout shorthand or an option.
+        ensure!(
+            !name.is_empty()
+                && !name.starts_with('-')
+                && name != "HEAD"
+                && !name.contains("@{")
+                && !name.contains('\0'),
+            "Enter a literal branch name (not HEAD, an option, or checkout shorthand)"
+        );
+        self.runner
+            .run(
+                &self.root,
+                &args(&["check-ref-format", "--branch", name]),
+                cancel,
+            )
+            .await?;
+        for marker in [
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-merge",
+            "rebase-apply",
+            "sequencer",
+            "BISECT_LOG",
+        ] {
+            ensure!(
+                !std::path::Path::new(&self.info.git_dir)
+                    .join(marker)
+                    .try_exists()?,
+                "Repository operation in progress ({marker}); finish or abort it with Git before changing branches"
+            );
+        }
+        let status = self.status(cancel).await?;
+        ensure!(
+            status.head == params.expected_head && status.branch == params.expected_branch,
+            "HEAD or branch changed; review refreshed branches before retrying"
+        );
+        ensure!(
+            status.entries.iter().all(|entry| entry.kind != "conflict"),
+            "Resolve all conflicts before changing branches"
+        );
+        let command = match &params.action {
+            BranchAction::Create {
+                name,
+                start_oid,
+                tracking_ref,
+                checkout,
+            } => {
+                let oid = self.resolve_commit(start_oid, cancel).await?;
+                let start = if let Some(reference) = tracking_ref {
+                    ensure!(
+                        reference.starts_with("refs/remotes/") && !reference.contains('\0'),
+                        "Tracking source must be a remote branch"
+                    );
+                    let branches = self.branches(cancel).await?;
+                    ensure!(
+                        branches
+                            .branches
+                            .iter()
+                            .any(|b| b.is_remote && b.ref_name == *reference && b.oid == oid),
+                        "Remote branch changed or disappeared; review refreshed branches before retrying"
+                    );
+                    reference.as_str()
+                } else {
+                    &oid
+                };
+                let tracking = if tracking_ref.is_some() {
+                    "--track=direct"
+                } else {
+                    "--no-track"
+                };
+                if *checkout {
+                    args(&[
+                        "switch",
+                        "--no-guess",
+                        "--no-overwrite-ignore",
+                        tracking,
+                        "-c",
+                        name,
+                        start,
+                    ])
+                } else {
+                    args(&["branch", tracking, "--", name, start])
+                }
+            }
+            BranchAction::Switch { name, expected_oid }
+            | BranchAction::Delete {
+                name, expected_oid, ..
+            } => {
+                let reference = format!("refs/heads/{name}");
+                let oid = self
+                    .runner
+                    .run(
+                        &self.root,
+                        &args(&["show-ref", "--verify", "--hash", &reference]),
+                        cancel,
+                    )
+                    .await?;
+                ensure!(
+                    line(&oid)? == expected_oid,
+                    "Branch changed; review refreshed branches before retrying"
+                );
+                match &params.action {
+                    BranchAction::Switch { .. } => {
+                        args(&["switch", "--no-guess", "--no-overwrite-ignore", name])
+                    }
+                    BranchAction::Delete { force, .. } => {
+                        ensure!(
+                            status.branch.as_ref() != Some(name),
+                            "Cannot delete the current branch; switch to another branch first"
+                        );
+                        args(&["branch", if *force { "-D" } else { "-d" }, "--", name])
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        };
+        // No force checkout, automatic stash, merge, or retry. Git protects dirty
+        // files and branches checked out in other worktrees, including force delete.
+        self.runner.run(&self.root, &command, cancel).await?;
+        Ok(true)
+    }
+
     /// Read all branch tips, independently of history pagination. Symbolic remote
     /// aliases (usually origin/HEAD) are not additional branches.
     pub async fn branches(&self, cancel: &CancellationToken) -> Result<BranchList> {

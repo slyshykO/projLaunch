@@ -33,6 +33,7 @@ pub fn git_api(session: Arc<Session>) -> JsonRpc {
     let open = session.clone();
     let status = session.clone();
     let branches = session.clone();
+    let branch_action = session.clone();
     let log = session.clone();
     let files = session.clone();
     let patch = session.clone();
@@ -67,6 +68,7 @@ pub fn git_api(session: Arc<Session>) -> JsonRpc {
                         "repo.unsubscribe",
                         "git.status",
                         "git.branches",
+                        "git.branchAction",
                         "git.log",
                         "git.diffFiles",
                         "git.diff",
@@ -146,6 +148,15 @@ pub fn git_api(session: Arc<Session>) -> JsonRpc {
                 }
                 .await
                 .map_err(rpc_error)
+            }
+        })
+        .add("git.branchAction", move |params: BranchActionParams| {
+            let session = branch_action.clone();
+            async move {
+                async {
+                    let operation = session.operation(&params.operation_id)?;
+                    session.repo(&params.repo_id)?.branch_action(&params, &operation.cancel).await
+                }.await.map_err(rpc_error)
             }
         })
         .add("git.log", move |params: LogParams| {

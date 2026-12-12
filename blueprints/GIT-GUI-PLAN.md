@@ -1,6 +1,6 @@
 # ProjLaunch — текущая работа над Git GUI
 
-Обновлено 19 ноября 2026 года.
+Обновлено 12 декабря 2026 года.
 Главная точка входа для всех планов — [AGENTS.md](../AGENTS.md).
 Этот файл содержит направление, шаги, состояние работы и всю справку
 о реализации этого плана: принятые решения, выполненные пункты и проверки.
@@ -16,10 +16,11 @@
 историческая справка о работе до перехода на отдельные планы.
 Новые результаты по этому направлению записываются только в данный план.
 
-Текущее состояние плана: выполнены stage/unstage целых файлов и создание коммитов.
+Текущее состояние плана: выполнены stage/unstage целых файлов, создание коммитов
+и работа с ветками.
 Создание коммитов дополнено генерацией сообщения через Codex/Claude с выбором
 агента в настройках проекта и запуском на endpoint репозитория.
-Следующий предложенный этап — работа с ветками; его реализация ещё не начата.
+Следующий предложенный этап — синхронизация с remote; его реализация ещё не начата.
 
 ## Отправная точка
 
@@ -39,7 +40,7 @@ stage/unstage. Нажатие на ветку по-прежнему выбира
    выбранных наборов и групп из панели рабочих изменений; обновление статуса и diff.
 2. **Создание коммитов — выполнено 18.11.2026:** сообщение коммита, обзор подготовленных изменений,
    выполнение commit и понятное отображение результата или ошибки.
-3. **Работа с ветками:** создание, переключение и удаление веток; понятное
+3. **Работа с ветками — выполнено 12.12.2026:** создание, переключение и удаление веток; понятное
    поведение при незакоммиченных изменениях и конфликтах.
 4. **Синхронизация с remote:** fetch, pull, push, выбор remote/upstream,
    отображение прогресса и расхождения историй.
@@ -68,6 +69,75 @@ stage/unstage. Нажатие на ветку по-прежнему выбира
 интерфейс к созданию коммитов. Последующие этапы начинать по выбранной задаче пользователя.
 
 ## Реализация, решения и результаты
+
+### Работа с ветками — выполнено 12.12.2026
+
+**Согласованный состав.** По запросу пользователя реализован весь шаг 3:
+создание, переключение и удаление веток с обработкой незакоммиченных изменений
+и конфликтов. Fetch/pull/push, удаление remote-веток, stash и merge/rebase остаются
+отдельными последующими этапами плана.
+
+**Интерфейс.** New branch создаёт локальную ветку от HEAD; From selected commit —
+от выбранного коммита. Меню у каждой локальной ветки содержит Switch, Create branch
+here и Delete; у remote-ветки — Create tracking branch с редактируемым локальным
+именем и явным upstream. Создание допускает переключение сразу или сохранение
+текущей ветки. Обычный клик по имени, как раньше, открывает tip в истории.
+Диалоги показывают repository/endpoint, текущую ветку и исходный/целевой коммит.
+Проверяются имя, коллизии и устаревшие HEAD/tip; текущую ветку нельзя удалить.
+Safe delete использует проверку merged в upstream либо HEAD; отдельный Force delete
+явно предупреждает о возможной недостижимости уникальных коммитов.
+
+**Backend и безопасность данных.** Добавлены типизированные BranchAction/
+BranchActionParams, additive RPC capability `git.branchAction`, Tauri-команда
+`git_branch_action` и вызов через `AppTauri.Git` для local/WSL/SSH. Git получает
+аргументы без shell; имена проверяются `check-ref-format --branch`, shorthand
+предыдущего checkout и опции запрещены. Создание использует полный OID и явный
+`--no-track` либо `--track=direct` для проверенной remote-ссылки. `switch -c`
+обеспечивает транзакционное создание с переключением. `switch --no-guess
+--no-overwrite-ignore` переносит совместимые изменения и отказывает при
+перезаписи tracked/untracked/ignored-файлов. Автоматического stash, merge или
+discard нет. `branch -d/-D` сохраняет защиту веток в других worktree. Проверяются
+HEAD/current branch, выбранный tip, конфликты и markers merge/rebase/cherry-pick/
+revert/bisect. Unborn HEAD требует первого коммита или уже существующего tip;
+из detached HEAD можно создать обычную ветку.
+
+**Состояние и обновление.** Branch writes используют общий endpoint/worktree
+guard с index/commit и блокируются во время генерации сообщения. Перед записью
+репозиторий открывается заново; старые working-tree ответы отсеиваются. После
+любого результата перечитываются branches/history/status и актуальный рабочий
+diff, сбрасываются старые runtime repoId/cursors. Сохраняются commit-selection,
+глубина/scroll истории, совместимый diff и черновик сообщения. Закрытие/повторное
+открытие вкладки не снимает pending guard; результат сохраняется в сессии даже
+при закрытой вкладке. Закрытие окна ждёт запись. Ошибки объясняют необходимость
+проверить обновлённое состояние; автоматических повторов мутации нет.
+
+**Проверки.** Выполнены Fantomas и `cargo fmt` для обоих Rust workspaces.
+Стандартная `.\make.bat build` прошла: release sidecar, Fable/Vite и debug desktop
+`src-tauri/target/debug/projlaunch.exe`. Build hooks сохранили синхронизированную
+версию `0.5.4+14.g3e4bcf6.dirty` во всех семи manifests/lockfiles.
+Sandbox отказал в доступе к NuGet.Config/npm cache; сборка повторена вне sandbox.
+Git workspace: 44 теста прошли (`--workspace --all-features --locked`), Clippy
+с `-D warnings` прошёл. Native suite: 46 passed, 3 штатно ignored.
+Добавлены пять real Git/RPC fixtures: создание/checkout/tracking, сохранение
+index/worktree, все три вида overwrite refusal, safe/force delete, linked worktree,
+stale HEAD/tip, invalid names, operation markers, конфликты, detached/unborn и locks.
+Добавлен `test-branch-actions.mjs`: подтверждение/cancel, routing local/WSL/SSH,
+dirty notice, stale HEAD/local/remote tips, write/read races, refresh, draft и
+tab/window lifecycle. Прошли 18 связанных frontend regression scripts (новый
+branch-actions, branches, create-commit, generate-commit-message, index-changes,
+working-tree, git-watching, git-watch-lifecycle, repository-history,
+history-restoration, history-scroll, parent-navigation, commit-files, commit-diff,
+workspace-state, desktop-tabs, wsl-endpoints и ssh-endpoints).
+Визуально проверены sidebar и форма создания на изолированном HTML fixture
+с реальной production CSS и native dialog; личные репозитории не изменялись.
+Обновлены README, User Guide, Testing и Git server API guide.
+
+**Ограничения.** Реальные WSL/SSH endpoints и release desktop в этой задаче не
+запускались; routing покрыт IPC fixtures, stdio/RPC — настоящими локальными Git
+репозиториями. Внешний Git может изменить состояние между проверкой и запуском
+команды; файловые/ref locks остаются ответственностью Git. Диалоги и результаты
+операций не сохраняются после перезапуска приложения. Встроенного решения
+конфликтов и продолжения интеграционных операций пока нет.
 
 ### Release-команда build set-version — выполнено 19.11.2026
 

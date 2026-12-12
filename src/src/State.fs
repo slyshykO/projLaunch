@@ -71,6 +71,13 @@ type CommitGeneration =
         invalidated: bool
     }
 
+type BranchDialog =
+    {
+        action: GitProtocol.BranchAction
+        expectedHead: string option
+        expectedBranch: string option
+    }
+
 type RepositoryTab =
     {
         endpoint: GitProtocol.Endpoint option
@@ -104,6 +111,8 @@ type RepositoryTab =
         commitGeneration: CommitGeneration option
         generationError: string option
         generatedScope: string option
+        branchDialog: BranchDialog option
+        branchOutcome: Result<string, string> option
     }
 
 type Msg =
@@ -150,6 +159,11 @@ type Msg =
     | ChangeIndex of string * GitProtocol.DiffTarget * string array
     | EditCommitMessage of string * string
     | CreateCommit of string
+    | ReviewBranchAction of string * GitProtocol.BranchAction
+    | EditBranchAction of string * GitProtocol.BranchAction
+    | CloseBranchDialog of string
+    | ApplyBranchAction of string
+    | OnBranchAction of GitProtocol.Endpoint option * string * string * GitProtocol.BranchAction * Result<bool, exn>
     | SelectCommitProject of string * string
     | GenerateCommitMessage of string
     | OnCommitGenerationOpened of string * string * Result<GitProtocol.Repository, exn>
@@ -262,6 +276,7 @@ type State =
         gitWatchErrors: Map<string, string>
         pendingGitWrites: Map<string, string>
         commitDrafts: Map<string, CommitDraft>
+        branchOutcomes: Map<string, Result<string, string>>
         projectEditor: ProjectData option
         isProjectSaving: bool
         projectSaveError: string option
@@ -315,6 +330,7 @@ let init () =
             gitWatchErrors = Map.empty
             pendingGitWrites = Map.empty
             commitDrafts = Map.empty
+            branchOutcomes = Map.empty
             projectEditor = None
             isProjectSaving = false
             projectSaveError = None
@@ -362,6 +378,8 @@ let private newRepositoryTab endpoint root name =
         commitGeneration = None
         generationError = None
         generatedScope = None
+        branchDialog = None
+        branchOutcome = None
         history =
             {
                 repoId = None
@@ -374,6 +392,70 @@ let private newRepositoryTab endpoint root name =
     }
 
 /// Writes are serialized in the UI per endpoint/worktree, including closed/reopened tabs.
+let canChangeBranch (tab: RepositoryTab) =
+    tab.gitWriteRequestId.IsNone
+    && tab.commitGeneration.IsNone
+    && tab.history.requestId.IsNone
+    && not tab.historyInvalidated
+    && not tab.statusInvalidated
+    && tab.branches.IsSome
+    && tab.branchesError.IsNone
+    && (tab.workingTree
+        |> Option.exists (function
+            | Ok status -> status.entries |> Array.forall (fun entry -> entry.kind <> "conflict")
+            | Error _ -> false))
+
+let branchActionName =
+    function
+    | GitProtocol.CreateBranch(name, _, _, _)
+    | GitProtocol.SwitchBranch(name, _)
+    | GitProtocol.DeleteBranch(name, _, _) -> name
+
+let validBranchName (name: string) =
+    not (String.IsNullOrWhiteSpace name)
+    && name <> "HEAD"
+    && not (name.StartsWith "-")
+    && not (name.Contains "..")
+    && not (name.Contains "@{")
+    && not (name.EndsWith ".")
+    && (name
+        |> Seq.forall (fun c -> not (Char.IsControl c || Char.IsWhiteSpace c || "~^:?*[\\".Contains c)))
+    && (name.Split '/'
+        |> Array.forall (fun part -> part <> "" && not (part.StartsWith ".") && not (part.EndsWith ".lock")))
+
+let branchActionTargetIsCurrent (tab: RepositoryTab) action =
+    tab.branches
+    |> Option.exists (fun data ->
+        match action with
+        | GitProtocol.CreateBranch(_, oid, Some reference, _) ->
+            data.branches
+            |> Array.exists (fun branch -> branch.isRemote && branch.refName = reference && branch.oid = oid)
+        | GitProtocol.CreateBranch _ -> true
+        | GitProtocol.SwitchBranch(name, oid)
+        | GitProtocol.DeleteBranch(name, oid, _) ->
+            data.branches
+            |> Array.exists (fun branch ->
+                not branch.isRemote
+                && not branch.isCurrent
+                && branch.name = name
+                && branch.oid = oid))
+
+let canApplyBranchAction (tab: RepositoryTab) =
+    canChangeBranch tab
+    && (tab.branchDialog
+        |> Option.exists (fun dialog ->
+            validBranchName (branchActionName dialog.action)
+            && branchActionTargetIsCurrent tab dialog.action
+            && (match tab.workingTree with
+                | Some(Ok status) -> status.head = dialog.expectedHead && status.branch = dialog.expectedBranch
+                | _ -> false)
+            && (match dialog.action with
+                | GitProtocol.CreateBranch(name, oid, _, _) ->
+                    oid <> ""
+                    && (tab.branches.Value.branches
+                        |> Array.forall (fun branch -> branch.isRemote || branch.name <> name))
+                | _ -> true)))
+
 let canChangeIndex (tab: RepositoryTab) =
     tab.gitWriteRequestId.IsNone
     && tab.commitGeneration.IsNone
@@ -831,6 +913,8 @@ let rec private updateCore msg state =
         | None ->
             let tab =
                 { newRepositoryTab repository.endpoint repository.root repository.name with
+                    branchOutcome =
+                        Map.tryFind (GitProtocol.repositoryKey repository.endpoint repository.root) state.branchOutcomes
                     commitDraft =
                         state.commitDrafts
                         |> Map.tryFind (GitProtocol.repositoryKey repository.endpoint repository.root)
@@ -1090,6 +1174,178 @@ let rec private updateCore msg state =
                 next,
             Cmd.none
         | _ -> state, Cmd.none
+
+    | ReviewBranchAction(id, action) ->
+        match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
+        | Some tab when canChangeBranch tab && not state.isWindowClosePending ->
+            match tab.workingTree with
+            | Some(Ok status) ->
+                changeTab
+                    id
+                    (fun tab ->
+                        { tab with
+                            branchDialog =
+                                Some
+                                    {
+                                        action = action
+                                        expectedHead = status.head
+                                        expectedBranch = status.branch
+                                    }
+                            branchOutcome = None
+                        })
+                    state,
+                Cmd.none
+            | _ -> state, Cmd.none
+        | _ -> state, Cmd.none
+
+    | EditBranchAction(id, action) ->
+        changeTab
+            id
+            (fun tab ->
+                if tab.gitWriteRequestId.IsSome then
+                    tab
+                else
+                    { tab with
+                        branchDialog = tab.branchDialog |> Option.map (fun dialog -> { dialog with action = action })
+                    })
+            state,
+        Cmd.none
+
+    | CloseBranchDialog id ->
+        changeTab
+            id
+            (fun tab ->
+                if tab.gitWriteRequestId.IsSome then
+                    tab
+                else
+                    { tab with branchDialog = None })
+            state,
+        Cmd.none
+
+    | ApplyBranchAction id ->
+        match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
+        | Some tab when canApplyBranchAction tab && not state.isWindowClosePending ->
+            let key = GitProtocol.repositoryKey tab.endpoint tab.root
+
+            if Map.containsKey key state.pendingGitWrites then
+                state, Cmd.none
+            else
+                let requestId = Guid.NewGuid().ToString()
+                let dialog = tab.branchDialog.Value
+
+                let write () =
+                    promise {
+                        let! repository =
+                            AppTauri.Git.openRepository tab.endpoint tab.root $"branch-{requestId}-open"
+
+                        return!
+                            AppTauri.Git.branchAction
+                                tab.endpoint
+                                repository.repoId
+                                $"branch-{requestId}-write"
+                                dialog.action
+                                dialog.expectedHead
+                                dialog.expectedBranch
+                    }
+
+                { state with
+                    pendingGitWrites = Map.add key requestId state.pendingGitWrites
+                    branchOutcomes = Map.remove key state.branchOutcomes
+                    repositoryTabs =
+                        state.repositoryTabs
+                        |> List.map (fun item ->
+                            if GitProtocol.repositoryKey item.endpoint item.root <> key then
+                                item
+                            else
+                                { item with
+                                    gitWriteRequestId = Some requestId
+                                    branchOutcome = None
+                                    selection =
+                                        item.selection
+                                        |> Option.map (fun selection ->
+                                            if selection.commit.IsSome then
+                                                selection
+                                            else
+                                                { selection with
+                                                    requestId = None
+                                                    diff =
+                                                        selection.diff
+                                                        |> Option.map (fun diff -> { diff with requestId = None })
+                                                })
+                                })
+                },
+                Cmd.OfPromise.either
+                    write
+                    ()
+                    (fun result -> OnBranchAction(tab.endpoint, tab.root, requestId, dialog.action, Ok result))
+                    (fun error -> OnBranchAction(tab.endpoint, tab.root, requestId, dialog.action, Error error))
+        | _ -> state, Cmd.none
+
+    | OnBranchAction(endpoint, root, requestId, action, result) ->
+        let key = GitProtocol.repositoryKey endpoint root
+
+        if Map.tryFind key state.pendingGitWrites <> Some requestId then
+            state, Cmd.none
+        else
+            let outcome =
+                match result with
+                | Ok true ->
+                    Ok(
+                        match action with
+                        | GitProtocol.CreateBranch(name, _, _, true) -> $"Created and switched to {name}."
+                        | GitProtocol.CreateBranch(name, _, _, false) -> $"Created branch {name}."
+                        | GitProtocol.SwitchBranch(name, _) -> $"Switched to {name}."
+                        | GitProtocol.DeleteBranch(name, _, _) -> $"Deleted local branch {name}."
+                    )
+                | _ ->
+                    let error =
+                        match result with
+                        | Error error -> string error
+                        | _ -> "Git did not confirm the operation."
+
+                    Error
+                        $"{error}\nThe operation may have completed. Review refreshed branches and changes before retrying. Close and reopen this form if the branch changed."
+
+            let tabs =
+                state.repositoryTabs
+                |> List.map (fun tab ->
+                    if GitProtocol.repositoryKey tab.endpoint tab.root <> key then
+                        tab
+                    else
+                        { tab with
+                            gitWriteRequestId = None
+                            branchOutcome = Some outcome
+                            branchDialog = if result = Ok true then None else tab.branchDialog
+                            checkedFiles = if result = Ok true then Set.empty else tab.checkedFiles
+                            historyInvalidated = true
+                            statusInvalidated = true
+                            history =
+                                { tab.history with
+                                    repoId = None
+                                    nextCursor = None
+                                }
+                            selection =
+                                tab.selection
+                                |> Option.map (fun selection ->
+                                    if selection.commit.IsSome then
+                                        selection
+                                    else
+                                        { selection with requestId = None })
+                        })
+
+            { state with
+                pendingGitWrites = Map.remove key state.pendingGitWrites
+                branchOutcomes = Map.add key outcome state.branchOutcomes
+                repositoryTabs = tabs
+            },
+            Cmd.batch
+                [
+                    Cmd.ofMsg (GitChanged(endpoint, root, true, true))
+                    for tab in tabs do
+                        if GitProtocol.repositoryKey tab.endpoint tab.root = key then
+                            Cmd.ofMsg (RefreshWatchedRepository tab.id)
+                    Cmd.ofMsg ContinueWindowClose
+                ]
 
     | CreateCommit id ->
         match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with

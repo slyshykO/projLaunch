@@ -252,6 +252,7 @@ pub fn run() {
             git_host::git_project_status,
             git_host::git_log,
             git_host::git_branches,
+            git_host::git_branch_action,
             git_host::git_diff_files,
             git_host::git_diff,
             git_host::git_stage,

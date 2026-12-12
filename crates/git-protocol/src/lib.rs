@@ -127,6 +127,42 @@ pub struct BranchList {
     pub current_branch: Option<String>,
 }
 
+/// Explicit branch actions; all start/target OIDs refer to the reviewed snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum BranchAction {
+    Create {
+        name: String,
+        start_oid: String,
+        tracking_ref: Option<String>,
+        checkout: bool,
+    },
+    Switch {
+        name: String,
+        expected_oid: String,
+    },
+    Delete {
+        name: String,
+        expected_oid: String,
+        force: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BranchActionParams {
+    pub repo_id: String,
+    pub operation_id: String,
+    pub expected_head: Option<String>,
+    pub expected_branch: Option<String>,
+    pub action: BranchAction,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LogParams {

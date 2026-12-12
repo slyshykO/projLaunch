@@ -117,6 +117,11 @@ type BranchList =
         currentBranch: string option
     }
 
+type BranchAction =
+    | CreateBranch of name: string * startOid: string * trackingRef: string option * checkout: bool
+    | SwitchBranch of name: string * expectedOid: string
+    | DeleteBranch of name: string * expectedOid: string * force: bool
+
 type Commit =
     {
         oid: string
