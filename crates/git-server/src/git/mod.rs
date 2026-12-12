@@ -4,6 +4,7 @@ mod diff;
 mod history;
 mod index;
 mod message;
+mod remote;
 pub mod runner;
 mod status;
 

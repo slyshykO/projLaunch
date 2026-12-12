@@ -187,6 +187,8 @@ notifications have no side effects. Batch requests return `-32005`.
 | `git.status` | `repoId`, `operationId` | HEAD/branch/upstream, ahead/behind, entries |
 | `git.branches` | `repoId`, `operationId` | all local/remote branch tips, current branch and HEAD |
 | `git.branchAction` | `repoId`, `operationId`, `expectedHead`, `expectedBranch`, `action` | `true` after a branch mutation succeeds |
+| `git.remoteAction` | `repoId`, `operationId`, `expectedHead`, `expectedBranch`, `remote`, `action` | `{ "message": "...", "output": "..." }` |
+| `git.remoteProgress` | the running action's `operationId` | `{ "stage": "...", "output": "..." }`, or null |
 | `git.log` | `repoId`, `operationId`, optional `cursor`, `limit` | commits and optional `nextCursor` |
 | `git.diffFiles` | `repoId`, `operationId`, `target` | paths, rename source and status |
 | `git.diff` | `repoId`, `operationId`, `target`, `path` | text, binary/truncated/untracked flags |
@@ -224,7 +226,8 @@ non-UTF-8 paths are rejected explicitly in protocol v1.
 pagination. Each entry includes `name`, full `refName`, `oid`, `isRemote`,
 `isCurrent`, optional `upstream` and Git's `tracking` text (ahead/behind or gone).
 Symbolic aliases such as `origin/HEAD` are omitted. `remotes` contains each remote's
-`name` and first configured fetch `url`, used in remote folder tooltips.
+`name`, effective fetch `url` and all effective `pushUrls`, including Git URL
+rewrites. The fetch URL is also used in remote folder tooltips.
 The result also includes
 `head` and `currentBranch`: detached HEAD has no current branch, while an unborn
 branch has a name and no HEAD OID. The list reflects current refs and follows the
@@ -257,6 +260,44 @@ Git owns filesystem/ref locks. Clients serialize their own writes per endpoint
 and worktree and must refresh after any result, including errors/cancellation,
 without automatically retrying a possibly completed operation. Reopen after
 reconnect and discard old repository IDs/history cursors as with other writes.
+
+`git.remoteAction` is an additive protocol v1 capability with these actions:
+
+- `{ "kind": "fetch" }`
+- `{ "kind": "upstream", "reference": "refs/remotes/origin/main" }` (null clears tracking)
+- `{ "kind": "push", "remoteBranch": "feature", "setUpstream": true }`
+- `{ "kind": "pull", "remoteBranch": "main" }`
+
+`remote` is the reviewed `{name, url, pushUrls}` from `git.branches`; current
+effective URLs must match before execution. Clearing upstream permits null.
+Upstream/push/pull require the reviewed HEAD/current local branch to match;
+fetch also works with unborn/detached/conflicted worktrees. Invalid literal
+branch names, control characters in URLs and overlapping remote namespaces are
+rejected. Remotes must already be configured on the repository's endpoint.
+
+Fetch maps `refs/heads/*` only into `refs/remotes/<remote>/*`, overriding configured
+fetch mappings; pruning, tag fetching, submodule recursion, FETCH_HEAD writes and
+automatic maintenance are disabled. Pull fetches only the named branch, rechecks
+HEAD and active operations, tests ancestry, then runs `merge --ff-only` with no
+autostash or ignored-file overwrites. Divergence stops before integration.
+
+Push sends the reviewed full OID to exactly `refs/heads/<remoteBranch>` without
+force. Explicit arguments override mirror, default/matching refspecs, tag and
+submodule pushes. Every configured push URL is shown for review. Upstream is set
+only after all destinations succeed and HEAD is rechecked. A failure may leave
+some destinations updated; a subsequent upstream error explicitly reports that
+the push completed. Unusual fetch mappings can prevent upstream setup after push.
+No operation is automatically retried or rolled back.
+
+`git.remoteProgress` polls the running operation in its owning session without
+allocating another operation ID. It uses reserved control capacity alongside
+cancellation and returns null before registration/after completion. Progress
+retains the last 8 KiB of stderr (decoded UTF-8, controls filtered); diagnostics
+retain the last 64 KiB. These commands have ten-minute process timeouts and the
+client allows 21 minutes for the full RPC. Authentication uses endpoint Git
+configuration and helpers, with terminal prompts disabled. External clients can
+still race the preflight checks; Git owns the ref/index locks. Refresh after all
+outcomes, and wait for the action response after requesting cancellation.
 
 History is topological across local branches, remote branches, commit tags and
 HEAD, with OID, parent OIDs, author name/email, ISO dates, subject and refs. A new
@@ -393,14 +434,16 @@ server watchers when no longer needed. Git handles are reopened after reconnect.
 
 Git commands use argument arrays, literal pathspecs, disabled external diff and
 textconv, no terminal prompting, and optional index locking disabled. There are
-8 Git process slots per server, 32 ordinary requests plus 4 reserved cancellation/unsubscribe
+8 Git process slots per server, 32 ordinary requests plus 4 reserved cancellation/progress/unsubscribe
 requests per connection, and 16 queued responses/notifications. The client limits
 ordinary calls to 24 in flight and reserves 4 control slots. Frames are capped at 1 MiB;
 oversize responses return `-32004`, malformed/oversize input or overload can close
-the connection. Each process has a 30-second timeout, 8 MiB ordinary output cap
-and 64 KiB stderr cap. A timeout, cancellation or output limit kills and waits for
+the connection. Ordinary Git processes have a 30-second timeout, 8 MiB output cap
+and 64 KiB stderr cap; remote operations and agent generation use the longer
+timeouts and bounded stderr tails documented above. A timeout, cancellation or output limit kills and waits for
 the child. Patch truncation also stops and reaps its child. Client requests have
-a 90-second deadline; expiry closes the connection. Stream writes have 5 seconds.
+a 90-second deadline (21 minutes for remote actions and 3 minutes for message
+generation); expiry closes the connection. Stream writes have 5 seconds.
 
 Each connection holds up to 128 repositories and 128 cursors. History has no
 separate cap on distinct starting OIDs. The captured OIDs are passed through Git's

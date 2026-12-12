@@ -334,10 +334,12 @@ let private HistoryPanel (tab: RepositoryTab) (dispatch: Msg -> unit) =
     let header =
         Html.div
             [
-                prop.className "shrink-0 border-b border-base-300 px-6 py-4 flex items-center justify-between gap-4"
+                prop.className
+                    "shrink-0 border-b border-base-300 px-6 py-4 flex flex-wrap items-center justify-between gap-4"
                 prop.children
                     [
                         repositoryHeading
+                        RemoteActions.Toolbar tab dispatch
                         Html.button
                             [
                                 prop.type' "button"
@@ -580,8 +582,19 @@ let RepositoryPanel (tab: RepositoryTab) (dispatch: Msg -> unit) =
                     BranchesView.Panel tab dispatch
                     Html.div
                         [
-                            prop.className "repository-content min-w-0 min-h-0"
-                            prop.children [ RepositoryContent tab dispatch ]
+                            prop.className "repository-content min-w-0 min-h-0 flex flex-col"
+                            prop.children
+                                [
+                                    RemoteActions.Progress tab dispatch
+                                    Html.div
+                                        [
+                                            prop.className "flex-1 min-h-0"
+                                            prop.children [ RepositoryContent tab dispatch ]
+                                        ]
+                                ]
                         ]
+                    match tab.remoteDialog with
+                    | Some draft -> RemoteActions.Dialog tab draft dispatch
+                    | None -> ()
                 ]
         ]

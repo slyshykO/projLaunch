@@ -322,9 +322,52 @@ Paths in workspace/solution files resolve relative to those files; the card's ow
 path must be absolute. Untracked, staged and unstaged files count as changes.
 Failed checks are shown as unavailable, never as clean.
 
+## Remote synchronization
+
+Use **Fetch**, **Upstream**, **Push** and **Pull** above repository history. The
+current branch, upstream and ahead/behind counts appear beside these controls.
+Counts reflect the last fetched remote state. Each action opens a review with
+the repository endpoint, current commit and configured remote URL. Close and
+reopen the review if HEAD, the branch or remote configuration changes.
+
+- **Fetch** updates remote-tracking branches and history without changing your
+  current branch, index or working files. It works with detached or unborn HEAD
+  and during conflicts. It does not prune deleted branches or fetch tags.
+- **Upstream** sets the current branch's tracking branch, or clears tracking.
+  Fetch first if the desired remote branch is missing.
+- **Push** sends the reviewed commit to one named remote branch, creating that
+  branch if necessary. Review every listed push URL: a remote can have several
+  destinations. **Set upstream after a successful push** configures tracking.
+  Force pushes and automatic tag/submodule pushes are not offered. A rejected
+  push requires fetching and reviewing the remote changes before retrying.
+- **Pull** fetches the selected remote branch and fast-forwards the current
+  branch. Diverged histories stop with an explanation; merge/rebase remains a
+  separate Git action. Compatible local changes stay in place; Git refuses
+  overwritten tracked, untracked or ignored files. No automatic stash is made.
+
+Progress includes the current stage and expandable **Git output**. **Cancel**
+requests cancellation and keeps other writes blocked until Git responds. Hiding
+the review or closing a repository tab lets the operation continue; reopening
+the tab shows its progress or result. Normal window closing waits for pending
+writes. History, branches, status and working diffs refresh after every result,
+while compatible selections and the commit-message draft remain available.
+
+Cancellation or an error can arrive after a remote has accepted changes. This
+also applies to a failure at one of several push destinations or to upstream
+configuration after a successful push. Review the refreshed state before
+retrying; the app never retries a write automatically. Progress and results last
+for this app session only.
+
+Git runs on the repository's local, WSL or SSH endpoint, using that endpoint's
+configured remotes, credential helpers and SSH setup. Interactive terminal
+prompts are disabled; there is no built-in sign-in or remote editor. Configure
+authentication and add/edit remotes with Git on that endpoint, then refresh.
+Network commands have a ten-minute process limit. Remote branch deletion, tag
+synchronization, pruning and automatic merge/rebase are not included.
+
 ## Current Limitations
 
-- Git supports viewing, observing, whole-file stage/unstage and ordinary commits. Branch changes, remote synchronization, integration-operation continuation and partial staging are not implemented yet.
+- Git supports viewing, observing, whole-file stage/unstage, ordinary commits, branch changes and remote synchronization. Stash, merge/rebase, integration-operation continuation and partial staging are not implemented yet.
 - Remote launch options are only wired up for VS Code.
 - Remote Git supports x86_64 Linux with glibc (Ubuntu 22.04 or compatible); remote Windows, macOS and ARM64 binaries are not supported.
 - Visual Studio launch paths are currently hard-coded for Windows installs.

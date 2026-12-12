@@ -78,6 +78,27 @@ type BranchDialog =
         expectedBranch: string option
     }
 
+type RemoteDialog =
+    {
+        action: GitProtocol.RemoteAction
+        remote: GitProtocol.Remote option
+        expectedHead: string option
+        expectedBranch: string option
+    }
+
+type RemoteOperation =
+    {
+        requestId: string
+        endpoint: GitProtocol.Endpoint option
+        root: string
+        draft: RemoteDialog
+        running: bool
+        cancelRequested: bool
+        polling: bool
+        progress: GitProtocol.RemoteProgress
+        outcome: Result<GitProtocol.RemoteActionResult, string> option
+    }
+
 type RepositoryTab =
     {
         endpoint: GitProtocol.Endpoint option
@@ -113,6 +134,8 @@ type RepositoryTab =
         generatedScope: string option
         branchDialog: BranchDialog option
         branchOutcome: Result<string, string> option
+        remoteDialog: RemoteDialog option
+        remoteOperation: RemoteOperation option
     }
 
 type Msg =
@@ -164,6 +187,15 @@ type Msg =
     | CloseBranchDialog of string
     | ApplyBranchAction of string
     | OnBranchAction of GitProtocol.Endpoint option * string * string * GitProtocol.BranchAction * Result<bool, exn>
+    | ReviewRemoteAction of string * GitProtocol.RemoteAction
+    | EditRemoteAction of string * GitProtocol.RemoteAction * GitProtocol.Remote option
+    | CloseRemoteDialog of string
+    | ApplyRemoteAction of string
+    | OnRemoteOpened of string * string * Result<GitProtocol.Repository, exn>
+    | OnRemoteAction of string * string * Result<GitProtocol.RemoteActionResult, exn>
+    | CancelRemoteAction of string
+    | PollRemoteOperations
+    | OnRemoteProgress of string * string * Result<GitProtocol.RemoteProgress option, exn>
     | SelectCommitProject of string * string
     | GenerateCommitMessage of string
     | OnCommitGenerationOpened of string * string * Result<GitProtocol.Repository, exn>
@@ -277,6 +309,7 @@ type State =
         pendingGitWrites: Map<string, string>
         commitDrafts: Map<string, CommitDraft>
         branchOutcomes: Map<string, Result<string, string>>
+        remoteOperations: Map<string, RemoteOperation>
         projectEditor: ProjectData option
         isProjectSaving: bool
         projectSaveError: string option
@@ -331,6 +364,7 @@ let init () =
             pendingGitWrites = Map.empty
             commitDrafts = Map.empty
             branchOutcomes = Map.empty
+            remoteOperations = Map.empty
             projectEditor = None
             isProjectSaving = false
             projectSaveError = None
@@ -380,6 +414,8 @@ let private newRepositoryTab endpoint root name =
         generatedScope = None
         branchDialog = None
         branchOutcome = None
+        remoteDialog = None
+        remoteOperation = None
         history =
             {
                 repoId = None
@@ -455,6 +491,66 @@ let canApplyBranchAction (tab: RepositoryTab) =
                     && (tab.branches.Value.branches
                         |> Array.forall (fun branch -> branch.isRemote || branch.name <> name))
                 | _ -> true)))
+
+let canSynchronize (tab: RepositoryTab) =
+    tab.gitWriteRequestId.IsNone
+    && tab.commitGeneration.IsNone
+    && tab.history.requestId.IsNone
+    && not tab.historyInvalidated
+    && not tab.statusInvalidated
+    && tab.branches.IsSome
+    && tab.branchesError.IsNone
+    && (match tab.workingTree with
+        | Some(Ok _) -> true
+        | _ -> false)
+
+let remoteChoices (tab: RepositoryTab) =
+    tab.branches
+    |> Option.bind (fun data -> data.remotes)
+    |> Option.defaultValue [||]
+
+let canApplyRemoteAction (tab: RepositoryTab) =
+    canSynchronize tab
+    && (tab.remoteDialog
+        |> Option.exists (fun draft ->
+            let headMatches =
+                match tab.workingTree with
+                | Some(Ok status) -> status.head = draft.expectedHead && status.branch = draft.expectedBranch
+                | _ -> false
+
+            let remoteMatches =
+                draft.remote
+                |> Option.exists (fun remote -> remoteChoices tab |> Array.contains remote)
+
+            let hasBranch =
+                draft.expectedHead.IsSome && draft.expectedBranch.IsSome && headMatches
+
+            match draft.action with
+            | GitProtocol.FetchRemote -> remoteMatches
+            | GitProtocol.SetUpstream None -> hasBranch
+            | GitProtocol.SetUpstream(Some reference) ->
+                hasBranch
+                && remoteMatches
+                && reference.StartsWith("refs/remotes/" + draft.remote.Value.name + "/")
+                && (tab.branches.Value.branches
+                    |> Array.exists (fun branch -> branch.isRemote && branch.refName = reference))
+            | GitProtocol.PushRemote(branch, _) -> hasBranch && remoteMatches && validBranchName branch
+            | GitProtocol.PullRemote branch ->
+                hasBranch && remoteMatches && validBranchName branch && canChangeBranch tab))
+
+let private setRemoteOperation key operation state =
+    { state with
+        remoteOperations = Map.add key operation state.remoteOperations
+        repositoryTabs =
+            state.repositoryTabs
+            |> List.map (fun tab ->
+                if GitProtocol.repositoryKey tab.endpoint tab.root = key then
+                    { tab with
+                        remoteOperation = Some operation
+                    }
+                else
+                    tab)
+    }
 
 let canChangeIndex (tab: RepositoryTab) =
     tab.gitWriteRequestId.IsNone
@@ -915,6 +1011,10 @@ let rec private updateCore msg state =
                 { newRepositoryTab repository.endpoint repository.root repository.name with
                     branchOutcome =
                         Map.tryFind (GitProtocol.repositoryKey repository.endpoint repository.root) state.branchOutcomes
+                    remoteOperation =
+                        Map.tryFind
+                            (GitProtocol.repositoryKey repository.endpoint repository.root)
+                            state.remoteOperations
                     commitDraft =
                         state.commitDrafts
                         |> Map.tryFind (GitProtocol.repositoryKey repository.endpoint repository.root)
@@ -1346,6 +1446,296 @@ let rec private updateCore msg state =
                             Cmd.ofMsg (RefreshWatchedRepository tab.id)
                     Cmd.ofMsg ContinueWindowClose
                 ]
+
+    | ReviewRemoteAction(id, action) ->
+        match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
+        | Some tab when canSynchronize tab && not state.isWindowClosePending ->
+            match tab.workingTree with
+            | Some(Ok status) ->
+                let remotes = remoteChoices tab
+
+                let remote =
+                    remotes
+                    |> Array.tryFind (fun remote ->
+                        status.upstream
+                        |> Option.exists (fun upstream -> upstream.StartsWith(remote.name + "/")))
+                    |> Option.orElseWith (fun () -> remotes |> Array.tryHead)
+
+                let destination =
+                    remote
+                    |> Option.bind (fun remote ->
+                        status.upstream
+                        |> Option.bind (fun upstream ->
+                            if upstream.StartsWith(remote.name + "/") then
+                                Some(upstream.Substring(remote.name.Length + 1))
+                            else
+                                None))
+                    |> Option.orElse status.branch
+                    |> Option.defaultValue ""
+
+                let action =
+                    match action with
+                    | GitProtocol.PushRemote _ -> GitProtocol.PushRemote(destination, status.upstream.IsNone)
+                    | GitProtocol.PullRemote _ -> GitProtocol.PullRemote destination
+                    | GitProtocol.SetUpstream _ ->
+                        GitProtocol.SetUpstream(
+                            status.upstream |> Option.map (fun upstream -> "refs/remotes/" + upstream)
+                        )
+                    | _ -> action
+
+                changeTab
+                    id
+                    (fun tab ->
+                        { tab with
+                            remoteDialog =
+                                Some
+                                    {
+                                        action = action
+                                        remote = remote
+                                        expectedHead = status.head
+                                        expectedBranch = status.branch
+                                    }
+                        })
+                    state,
+                Cmd.none
+            | _ -> state, Cmd.none
+        | _ -> state, Cmd.none
+
+    | EditRemoteAction(id, action, remote) ->
+        changeTab
+            id
+            (fun tab ->
+                if tab.gitWriteRequestId.IsSome then
+                    tab
+                else
+                    { tab with
+                        remoteDialog =
+                            tab.remoteDialog
+                            |> Option.map (fun draft ->
+                                { draft with
+                                    action = action
+                                    remote = remote
+                                })
+                    })
+            state,
+        Cmd.none
+
+    | CloseRemoteDialog id -> changeTab id (fun tab -> { tab with remoteDialog = None }) state, Cmd.none
+
+    | ApplyRemoteAction id ->
+        match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
+        | Some tab when canApplyRemoteAction tab && not state.isWindowClosePending ->
+            let key = GitProtocol.repositoryKey tab.endpoint tab.root
+
+            if Map.containsKey key state.pendingGitWrites then
+                state, Cmd.none
+            else
+                let requestId = Guid.NewGuid().ToString()
+
+                let operation =
+                    {
+                        requestId = requestId
+                        endpoint = tab.endpoint
+                        root = tab.root
+                        draft = tab.remoteDialog.Value
+                        running = false
+                        cancelRequested = false
+                        polling = false
+                        progress =
+                            {
+                                stage = "Opening repository"
+                                output = ""
+                            }
+                        outcome = None
+                    }
+
+                let next = setRemoteOperation key operation state
+
+                { next with
+                    pendingGitWrites = Map.add key requestId next.pendingGitWrites
+                    repositoryTabs =
+                        next.repositoryTabs
+                        |> List.map (fun item ->
+                            if GitProtocol.repositoryKey item.endpoint item.root <> key then
+                                item
+                            else
+                                { item with
+                                    gitWriteRequestId = Some requestId
+                                    selection =
+                                        item.selection
+                                        |> Option.map (fun selection ->
+                                            if selection.commit.IsSome then
+                                                selection
+                                            else
+                                                { selection with
+                                                    requestId = None
+                                                    diff =
+                                                        selection.diff
+                                                        |> Option.map (fun diff -> { diff with requestId = None })
+                                                })
+                                })
+                },
+                Cmd.OfPromise.either
+                    (fun () -> AppTauri.Git.openRepository tab.endpoint tab.root ("remote-open-" + requestId))
+                    ()
+                    (fun repo -> OnRemoteOpened(key, requestId, Ok repo))
+                    (fun error -> OnRemoteOpened(key, requestId, Error error))
+        | _ -> state, Cmd.none
+
+    | OnRemoteOpened(key, requestId, result) ->
+        match Map.tryFind key state.remoteOperations with
+        | Some operation when
+            operation.requestId = requestId
+            && operation.outcome.IsNone
+            && not operation.running
+            ->
+            match result with
+            | Ok repo when not operation.cancelRequested ->
+                let draft = operation.draft
+
+                setRemoteOperation
+                    key
+                    { operation with
+                        running = true
+                        progress =
+                            {
+                                stage = "Starting operation"
+                                output = ""
+                            }
+                    }
+                    state,
+                Cmd.OfPromise.either
+                    (fun () ->
+                        AppTauri.Git.remoteAction
+                            operation.endpoint
+                            repo.repoId
+                            requestId
+                            draft.action
+                            draft.remote
+                            draft.expectedHead
+                            draft.expectedBranch)
+                    ()
+                    (fun result -> OnRemoteAction(key, requestId, Ok result))
+                    (fun error -> OnRemoteAction(key, requestId, Error error))
+            | _ ->
+                let error =
+                    match result with
+                    | Error error -> error
+                    | _ -> Exception "Cancelled before starting the remote operation"
+
+                state, Cmd.ofMsg (OnRemoteAction(key, requestId, Error error))
+        | _ -> state, Cmd.none
+
+    | CancelRemoteAction key ->
+        match Map.tryFind key state.remoteOperations with
+        | Some operation when operation.outcome.IsNone ->
+            setRemoteOperation
+                key
+                { operation with
+                    cancelRequested = true
+                }
+                state,
+            Cmd.ofMsg PollRemoteOperations
+        | _ -> state, Cmd.none
+
+    | PollRemoteOperations ->
+        let mutable next = state
+
+        let commands =
+            [
+                for KeyValue(key, operation) in state.remoteOperations do
+                    if operation.running && operation.outcome.IsNone && not operation.polling then
+                        next <- setRemoteOperation key { operation with polling = true } next
+
+                        let poll () =
+                            promise {
+                                if operation.cancelRequested then
+                                    let! _ = AppTauri.Git.cancel operation.endpoint operation.requestId
+                                    ()
+
+                                return! AppTauri.Git.remoteProgress operation.endpoint operation.requestId
+                            }
+
+                        Cmd.OfPromise.either
+                            poll
+                            ()
+                            (fun progress -> OnRemoteProgress(key, operation.requestId, Ok progress))
+                            (fun error -> OnRemoteProgress(key, operation.requestId, Error error))
+            ]
+
+        next, Cmd.batch commands
+
+    | OnRemoteProgress(key, requestId, result) ->
+        match Map.tryFind key state.remoteOperations with
+        | Some operation when operation.requestId = requestId && operation.outcome.IsNone ->
+            let progress =
+                match result with
+                | Ok(Some value) -> value
+                | _ -> operation.progress
+
+            setRemoteOperation
+                key
+                { operation with
+                    polling = false
+                    progress = progress
+                }
+                state,
+            Cmd.none
+        | _ -> state, Cmd.none
+
+    | OnRemoteAction(key, requestId, result) ->
+        match Map.tryFind key state.remoteOperations with
+        | Some operation when
+            operation.requestId = requestId
+            && Map.tryFind key state.pendingGitWrites = Some requestId
+            ->
+            let outcome =
+                result
+                |> Result.mapError (fun error ->
+                    string error
+                    + "\nReview refreshed repository state before retrying. Remote updates may already have completed.")
+
+            let next =
+                setRemoteOperation
+                    key
+                    { operation with
+                        running = false
+                        polling = false
+                        outcome = Some outcome
+                    }
+                    state
+
+            let tabs =
+                next.repositoryTabs
+                |> List.map (fun tab ->
+                    if GitProtocol.repositoryKey tab.endpoint tab.root <> key then
+                        tab
+                    else
+                        { tab with
+                            gitWriteRequestId = None
+                            remoteDialog = None
+                            historyInvalidated = true
+                            statusInvalidated = true
+                            history =
+                                { tab.history with
+                                    repoId = None
+                                    nextCursor = None
+                                }
+                        })
+
+            { next with
+                pendingGitWrites = Map.remove key next.pendingGitWrites
+                repositoryTabs = tabs
+            },
+            Cmd.batch
+                [
+                    Cmd.ofMsg (GitChanged(operation.endpoint, operation.root, true, true))
+                    for tab in tabs do
+                        if GitProtocol.repositoryKey tab.endpoint tab.root = key then
+                            Cmd.ofMsg (RefreshWatchedRepository tab.id)
+                    Cmd.ofMsg ContinueWindowClose
+                ]
+        | _ -> state, Cmd.none
 
     | CreateCommit id ->
         match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
@@ -3147,7 +3537,7 @@ let rec private updateCore msg state =
 
     | Tick time ->
         let newState = { state with currentTime = time }
-        newState, Cmd.ofMsg ApplyGitChanges
+        newState, Cmd.batch [ Cmd.ofMsg ApplyGitChanges; Cmd.ofMsg PollRemoteOperations ]
 
 /// Serialize durable choices only when they change. One writer is in flight;
 /// newer choices are coalesced and flushed after its acknowledgement.

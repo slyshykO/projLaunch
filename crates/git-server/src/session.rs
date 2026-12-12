@@ -23,6 +23,7 @@ pub struct Session {
     pub repositories: Mutex<HashMap<String, Arc<Repo>>>,
     pub cursors: Mutex<HashMap<String, Cursor>>,
     operations: Mutex<HashMap<String, CancellationToken>>,
+    progress: Mutex<HashMap<String, Arc<Mutex<git_protocol::RemoteProgress>>>>,
     subscriptions: tokio::sync::Mutex<HashMap<String, crate::watcher::Subscription>>,
 }
 
@@ -31,9 +32,24 @@ pub struct Operation {
     id: String,
     pub cancel: CancellationToken,
 }
+impl Operation {
+    pub fn remote_progress(&self) -> Arc<Mutex<git_protocol::RemoteProgress>> {
+        let progress = Arc::new(Mutex::new(git_protocol::RemoteProgress {
+            stage: "Checking repository".into(),
+            output: String::new(),
+        }));
+        self.session
+            .progress
+            .lock()
+            .unwrap()
+            .insert(self.id.clone(), progress.clone());
+        progress
+    }
+}
 impl Drop for Operation {
     fn drop(&mut self) {
         self.session.operations.lock().unwrap().remove(&self.id);
+        self.session.progress.lock().unwrap().remove(&self.id);
     }
 }
 
@@ -46,6 +62,7 @@ impl Session {
             repositories: Mutex::default(),
             cursors: Mutex::default(),
             operations: Mutex::default(),
+            progress: Mutex::default(),
             subscriptions: tokio::sync::Mutex::default(),
         })
     }
@@ -71,6 +88,13 @@ impl Session {
         } else {
             false
         }
+    }
+    pub fn progress(&self, id: &str) -> Option<git_protocol::RemoteProgress> {
+        self.progress
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|progress| progress.lock().unwrap().clone())
     }
     pub async fn subscribe(&self, params: git_protocol::SubscribeParams) -> Result<bool> {
         ensure!(

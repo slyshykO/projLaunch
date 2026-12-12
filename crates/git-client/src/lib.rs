@@ -207,7 +207,10 @@ impl Client {
             // Opening a workspace can subscribe many roots at once. Bound active
             // RPCs below the server's limit and reserve room for cancellation and
             // unsubscribe even when ordinary reads are busy.
-            let slots = if matches!(method, "git.cancel" | "repo.unsubscribe") {
+            let slots = if matches!(
+                method,
+                "git.cancel" | "git.remoteProgress" | "repo.unsubscribe"
+            ) {
                 &self.controls
             } else {
                 &self.calls
@@ -223,7 +226,9 @@ impl Client {
                 .map_err(anyhow::Error::msg)?;
             Ok(serde_json::from_value(value)?)
         };
-        let timeout = if method == "git.generateCommitMessage" {
+        let timeout = if method == "git.remoteAction" {
+            1260
+        } else if method == "git.generateCommitMessage" {
             180
         } else {
             90

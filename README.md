@@ -12,6 +12,7 @@ WSL and SSH repositories from one interface.
 - Browse commit history with a graph, branch and tag labels, and navigation to parent commits.
 - Find local and remote branches and inspect their latest commits.
 - Create local and tracking branches, switch branches and confirm safe or force deletion.
+- Fetch, configure upstreams, push branches and pull fast-forward updates with progress and cancellation.
 - View changed files, unified diffs and staged, unstaged or untracked changes.
 - Stage or unstage whole files individually, by selection or by file group.
 - Create commits from staged changes with a message and clear success/error feedback.

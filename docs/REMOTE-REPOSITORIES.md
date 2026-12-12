@@ -74,6 +74,14 @@ install and authenticate `codex` or `claude` inside the selected distribution.
 For SSH, do so on the selected remote host. Ensure the CLI is available on the
 PATH seen by the non-interactive Git server process, not only an interactive shell.
 Local credentials or installations are not forwarded to remote endpoints.
+
+Fetch, upstream management, push and fast-forward pull use the same selected
+endpoint. Git remotes and their authentication belong to the repository on that
+endpoint; configuring a project to use SSH does not configure its Git remote.
+Set up Git credentials/SSH access there before synchronizing. Terminal prompts
+are disabled; configured credential helpers retain their normal behavior.
+See [remote synchronization](USER-GUIDE.md#remote-synchronization) for review,
+progress, cancellation and partial-result handling.
 The Git server sends a staged-only diff, or all working changes when nothing is
 staged, to the selected CLI. See [AI commit messages](USER-GUIDE.md#ai-commit-messages)
 for settings, scope and limits.

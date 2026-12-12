@@ -95,6 +95,451 @@ async fn branch_action(client: &Client, repo: &str, action: Value) -> anyhow::Re
         .await
 }
 
+fn remote_fixture() -> (Fixture, Fixture, Fixture) {
+    let local = Fixture::new();
+    local.write("tracked", "base\n");
+    local.write("untouched", "base\n");
+    local.commit("Base");
+    let remote = Fixture(TempDir::new().unwrap());
+    local.git(&[
+        "clone",
+        "--bare",
+        local.path().to_str().unwrap(),
+        remote.path().to_str().unwrap(),
+    ]);
+    local.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    let peer = Fixture::new();
+    peer.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    peer.git(&["fetch", "origin"]);
+    peer.git(&["switch", "-C", "main", "origin/main"]);
+    (local, remote, peer)
+}
+
+async fn remote_params(client: &Client, repo: &str, action: Value) -> Value {
+    let status = request(client, "git.status", json!({"repoId":repo})).await;
+    let branches = request(client, "git.branches", json!({"repoId":repo})).await;
+    json!({"repoId":repo, "operationId":uuid::Uuid::new_v4().to_string(),
+        "expectedHead":status["head"], "expectedBranch":status["branch"],
+        "remote":branches["remotes"][0], "action":action})
+}
+
+async fn remote_action(client: &Client, repo: &str, action: Value) -> anyhow::Result<Value> {
+    client
+        .call(
+            "git.remoteAction",
+            &remote_params(client, repo, action).await,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn remote_fetch_is_explicit_and_preserves_local_refs_tags_index_and_worktree() {
+    let (f, remote, peer) = remote_fixture();
+    let head = f.git(&["rev-parse", "HEAD"]);
+    peer.write("tracked", "remote\n");
+    let tip = peer.commit("Remote");
+    peer.git(&["push", "origin", "main"]);
+    peer.git(&["tag", "remote-tag"]);
+    peer.git(&["push", "origin", "--tags"]);
+    f.git(&["branch", "protected"]);
+    f.git(&["tag", "local-tag"]);
+    f.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/heads/*",
+    ]);
+    f.git(&["config", "fetch.prune", "true"]);
+    f.git(&["config", "fetch.pruneTags", "true"]);
+    f.git(&["config", "remote.origin.tagOpt", "--tags"]);
+    f.write("tracked", "index\n");
+    f.git(&["add", "tracked"]);
+    f.write("tracked", "worktree\n");
+    f.write("untracked", "keep\n");
+    let before = f.git(&["status", "--porcelain=v2"]);
+    let index = f.git(&["write-tree"]);
+    let (client, repo) = f.connect().await;
+    let result = remote_action(&client, &repo, json!({"kind":"fetch"}))
+        .await
+        .unwrap();
+    assert_eq!(result["message"], "Fetch completed");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(f.git(&["rev-parse", "protected"]), head);
+    assert_eq!(f.git(&["rev-parse", "refs/remotes/origin/main"]), tip);
+    assert_eq!(f.git(&["tag"]), "local-tag");
+    assert_eq!(f.git(&["status", "--porcelain=v2"]), before);
+    assert_eq!(f.git(&["write-tree"]), index);
+    assert_eq!(remote.git(&["rev-parse", "main"]), tip);
+    assert!(!f.path().join(".git/FETCH_HEAD").exists());
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_push_updates_only_reviewed_branch_and_can_configure_upstream() {
+    let (f, remote, _) = remote_fixture();
+    f.git(&["branch", "unrelated"]);
+    f.git(&["tag", "-a", "private-tag", "-m", "private"]);
+    f.git(&["config", "remote.origin.mirror", "true"]);
+    f.git(&["config", "remote.origin.push", "refs/heads/*:refs/heads/*"]);
+    f.git(&["config", "push.followTags", "true"]);
+    f.git(&["config", "push.default", "matching"]);
+    f.write("tracked", "new commit\n");
+    let tip = f.commit("Local");
+    f.write("tracked", "uncommitted\n");
+    let (client, repo) = f.connect().await;
+    remote_action(
+        &client,
+        &repo,
+        json!({"kind":"push", "remoteBranch":"feature/new", "setUpstream":true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(remote.git(&["rev-parse", "feature/new"]), tip);
+    assert_eq!(
+        remote.git(&["branch", "--format=%(refname:short)"]),
+        "feature/new\nmain"
+    );
+    assert_eq!(remote.git(&["tag"]), "");
+    assert_eq!(f.git(&["config", "branch.main.remote"]), "origin");
+    assert_eq!(
+        f.git(&["config", "branch.main.merge"]),
+        "refs/heads/feature/new"
+    );
+    assert_eq!(
+        fs::read_to_string(f.path().join("tracked")).unwrap(),
+        "uncommitted\n"
+    );
+    remote_action(&client, &repo, json!({"kind":"upstream", "reference":null}))
+        .await
+        .unwrap();
+    assert!(request(&client, "git.status", json!({"repoId":repo})).await["upstream"].is_null());
+    remote_action(
+        &client,
+        &repo,
+        json!({"kind":"upstream", "reference":"refs/remotes/origin/feature/new"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        request(&client, "git.status", json!({"repoId":repo})).await["upstream"],
+        "origin/feature/new"
+    );
+    f.git(&["config", "branch.main.remote", "vanished"]);
+    f.git(&["config", "branch.main.merge", "refs/heads/missing"]);
+    remote_action(&client, &repo, json!({"kind":"upstream", "reference":null}))
+        .await
+        .unwrap();
+    let configuration = f.git(&["config", "--local", "--list"]);
+    assert!(!configuration.contains("branch.main.remote="));
+    assert!(!configuration.contains("branch.main.merge="));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_push_refuses_divergence_and_stale_reviews() {
+    let (f, remote, peer) = remote_fixture();
+    peer.write("tracked", "peer\n");
+    let remote_tip = peer.commit("Peer");
+    peer.git(&["push", "origin", "main"]);
+    f.write("tracked", "local\n");
+    let local_tip = f.commit("Local");
+    let (client, repo) = f.connect().await;
+    let action = json!({"kind":"push", "remoteBranch":"main", "setUpstream":false});
+    let error = remote_action(&client, &repo, action.clone())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Push did not complete"), "{error}");
+    assert_eq!(remote.git(&["rev-parse", "main"]), remote_tip);
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), local_tip);
+    let params = remote_params(&client, &repo, action.clone()).await;
+    f.git(&["remote", "set-url", "--push", "origin", "missing-remote"]);
+    let error = client
+        .call::<_, Value>("git.remoteAction", &params)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Remote URLs changed"), "{error}");
+    f.git(&[
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        remote.path().to_str().unwrap(),
+    ]);
+    let params = remote_params(&client, &repo, action).await;
+    f.write("extra", "advance\n");
+    f.commit("Advance");
+    let error = client
+        .call::<_, Value>("git.remoteAction", &params)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("HEAD or branch changed"), "{error}");
+    for branch in ["-force", "HEAD", "@{-1}", "a..b", "bad name"] {
+        assert!(
+            remote_action(
+                &client,
+                &repo,
+                json!({"kind":"push", "remoteBranch":branch, "setUpstream":false})
+            )
+            .await
+            .is_err()
+        );
+    }
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_pull_fast_forwards_and_rejects_divergence_without_stashing() {
+    let (f, remote, peer) = remote_fixture();
+    peer.write("tracked", "peer\n");
+    let tip = peer.commit("Peer");
+    peer.git(&["push", "origin", "main"]);
+    f.write("untouched", "index\n");
+    f.git(&["add", "untouched"]);
+    f.write("untouched", "worktree\n");
+    f.write("untracked", "keep\n");
+    let (client, repo) = f.connect().await;
+    let action = json!({"kind":"pull", "remoteBranch":"main"});
+    remote_action(&client, &repo, action.clone()).await.unwrap();
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), tip);
+    assert_eq!(f.git(&["show", ":untouched"]), "index");
+    assert_eq!(
+        fs::read_to_string(f.path().join("untouched")).unwrap(),
+        "worktree\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.path().join("untracked")).unwrap(),
+        "keep\n"
+    );
+    let local = f.commit("Local");
+    remote_action(&client, &repo, action.clone()).await.unwrap();
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), local);
+    peer.write("tracked", "peer again\n");
+    let divergent = peer.commit("Divergence");
+    peer.git(&["push", "origin", "main"]);
+    let error = remote_action(&client, &repo, action)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("diverged"), "{error}");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), local);
+    assert_eq!(f.git(&["rev-parse", "refs/remotes/origin/main"]), divergent);
+    assert_eq!(remote.git(&["rev-parse", "main"]), divergent);
+    assert_eq!(f.git(&["stash", "list"]), "");
+    assert!(!f.path().join(".git/MERGE_HEAD").exists());
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_pull_protects_dirty_untracked_and_ignored_files() {
+    for kind in ["tracked", "untracked", "ignored"] {
+        let (f, _remote, peer) = remote_fixture();
+        let file = if kind == "tracked" {
+            "tracked"
+        } else {
+            "incoming"
+        };
+        let before = f.git(&["rev-parse", "HEAD"]);
+        peer.write(file, "remote\n");
+        peer.commit("Remote");
+        peer.git(&["push", "origin", "main"]);
+        f.write(file, "local\n");
+        if kind == "ignored" {
+            f.write(".git/info/exclude", "incoming\n");
+        }
+        f.git(&["config", "merge.autostash", "true"]);
+        let (client, repo) = f.connect().await;
+        let error = remote_action(
+            &client,
+            &repo,
+            json!({"kind":"pull", "remoteBranch":"main"}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("overwritten"), "{kind}: {error}");
+        assert_eq!(f.git(&["rev-parse", "HEAD"]), before);
+        assert_eq!(fs::read_to_string(f.path().join(file)).unwrap(), "local\n");
+        assert_eq!(f.git(&["stash", "list"]), "");
+        client.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn remote_fetch_handles_unborn_detached_and_network_errors_and_push_urls_are_effective() {
+    let (f, remote, _) = remote_fixture();
+    f.git(&[
+        "config",
+        "url.alias:.insteadOf",
+        remote.path().to_str().unwrap(),
+    ]);
+    // Both fetch and push reviews expose URL rewriting, never the misleading raw alias.
+    let (client, repo) = f.connect().await;
+    let listing = request(&client, "git.branches", json!({"repoId":repo})).await;
+    assert_eq!(listing["remotes"][0]["url"], "alias:");
+    assert_eq!(listing["remotes"][0]["pushUrls"][0], "alias:");
+    f.git(&["config", "--unset", "url.alias:.insteadOf"]);
+    f.git(&["switch", "--detach"]);
+    remote_action(&client, &repo, json!({"kind":"fetch"}))
+        .await
+        .unwrap();
+    assert!(
+        remote_action(
+            &client,
+            &repo,
+            json!({"kind":"push", "remoteBranch":"main", "setUpstream":false})
+        )
+        .await
+        .is_err()
+    );
+    f.git(&["remote", "set-url", "origin", "missing-repository"]);
+    let error = remote_action(&client, &repo, json!({"kind":"fetch"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Git failed"), "{error}");
+    client.shutdown().await;
+    let unborn = Fixture::new();
+    unborn.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    let (client, repo) = unborn.connect().await;
+    remote_action(&client, &repo, json!({"kind":"fetch"}))
+        .await
+        .unwrap();
+    let status = request(&client, "git.status", json!({"repoId":repo})).await;
+    assert!(status["head"].is_null());
+    assert_eq!(status["branch"], "main");
+    assert!(
+        remote_action(
+            &client,
+            &repo,
+            json!({"kind":"pull", "remoteBranch":"main"})
+        )
+        .await
+        .is_err()
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_push_reports_partial_results_for_multiple_destinations_and_upstream_failure() {
+    let (f, remote, _) = remote_fixture();
+    f.write("tracked", "new\n");
+    let tip = f.commit("Local");
+    f.git(&[
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        remote.path().to_str().unwrap(),
+    ]);
+    f.git(&[
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        "missing-remote",
+    ]);
+    let (client, repo) = f.connect().await;
+    let params = remote_params(
+        &client,
+        &repo,
+        json!({"kind":"push", "remoteBranch":"main", "setUpstream":true}),
+    )
+    .await;
+    assert_eq!(params["remote"]["pushUrls"].as_array().unwrap().len(), 2);
+    let error = client
+        .call::<_, Value>("git.remoteAction", &params)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("some remote updates may already"), "{error}");
+    assert_eq!(remote.git(&["rev-parse", "main"]), tip);
+    assert!(request(&client, "git.status", json!({"repoId":repo})).await["upstream"].is_null());
+    f.git(&["config", "--unset-all", "remote.origin.pushurl"]);
+    f.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/main:refs/remotes/origin/main",
+    ]);
+    let error = remote_action(
+        &client,
+        &repo,
+        json!({"kind":"push", "remoteBranch":"new-topic", "setUpstream":true}),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("Push completed, but upstream was not configured"),
+        "{error}"
+    );
+    assert_eq!(remote.git(&["rev-parse", "new-topic"]), tip);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_pull_rechecks_head_after_fetch_and_refuses_in_progress_operations() {
+    let (f, _remote, peer) = remote_fixture();
+    let base = f.git(&["rev-parse", "HEAD"]);
+    f.write("extra", "local\n");
+    let advanced = f.commit("Concurrent local commit");
+    f.git(&["reset", "--hard", &base]);
+    peer.write("tracked", "remote\n");
+    peer.commit("Remote");
+    peer.git(&["push", "origin", "main"]);
+    f.write(
+        ".git/upload-pack-fixture",
+        format!(
+            "#!/bin/sh\ngit update-ref refs/heads/main {advanced}\nexec git-upload-pack \"$@\"\n"
+        ),
+    );
+    f.git(&[
+        "config",
+        "remote.origin.uploadpack",
+        "sh .git/upload-pack-fixture",
+    ]);
+    let (client, repo) = f.connect().await;
+    let error = remote_action(
+        &client,
+        &repo,
+        json!({"kind":"pull", "remoteBranch":"main"}),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("HEAD or branch changed"), "{error}");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), advanced);
+    assert_eq!(
+        fs::read_to_string(f.path().join("tracked")).unwrap(),
+        "base\n"
+    );
+    f.git(&["config", "--unset", "remote.origin.uploadpack"]);
+    for marker in [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "sequencer",
+        "BISECT_LOG",
+    ] {
+        f.write(&format!(".git/{marker}"), &base);
+        let error = remote_action(
+            &client,
+            &repo,
+            json!({"kind":"pull", "remoteBranch":"main"}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("operation in progress"), "{marker}: {error}");
+        fs::remove_file(f.path().join(format!(".git/{marker}"))).unwrap();
+    }
+    client.shutdown().await;
+}
+
 #[tokio::test]
 async fn branch_creation_switching_and_tracking_preserve_local_changes() {
     let f = Fixture::new();
@@ -1115,7 +1560,7 @@ async fn branches_include_unloaded_tips_tracking_unicode_and_detached_head() {
     let list = request(&client, "git.branches", json!({"repoId":repo})).await;
     assert_eq!(
         list["remotes"],
-        json!([{"name":"origin", "url":"https://example.invalid/repo.git"}])
+        json!([{"name":"origin", "url":"https://example.invalid/repo.git", "pushUrls":["https://example.invalid/repo.git"]}])
     );
     assert_eq!(list["currentBranch"], "main");
     assert_eq!(list["head"], tip);

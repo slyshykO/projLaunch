@@ -115,6 +115,54 @@ pub struct Branch {
 pub struct Remote {
     pub name: String,
     pub url: String,
+    #[serde(default)]
+    pub push_urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum RemoteAction {
+    Fetch,
+    Upstream {
+        reference: Option<String>,
+    },
+    Push {
+        remote_branch: String,
+        set_upstream: bool,
+    },
+    Pull {
+        remote_branch: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteActionParams {
+    pub repo_id: String,
+    pub operation_id: String,
+    pub expected_head: Option<String>,
+    pub expected_branch: Option<String>,
+    pub remote: Option<Remote>,
+    pub action: RemoteAction,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteProgress {
+    pub stage: String,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteActionResult {
+    pub message: String,
+    pub output: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

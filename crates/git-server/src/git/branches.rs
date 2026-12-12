@@ -184,7 +184,7 @@ impl Repo {
         })
     }
 
-    async fn remotes(&self, cancel: &CancellationToken) -> Result<Vec<Remote>> {
+    pub(crate) async fn remotes(&self, cancel: &CancellationToken) -> Result<Vec<Remote>> {
         // NUL framing preserves spaces and newlines in configured URLs. Git
         // exits with 1 when no remote URL is configured, which is normal.
         let output = self
@@ -217,12 +217,56 @@ impl Repo {
                 urls.entry(name).or_insert(url);
             }
         }
-        Ok(urls
-            .into_iter()
-            .map(|(name, url)| Remote {
+        let mut remotes = Vec::new();
+        for (name, _) in urls {
+            let url = self
+                .runner
+                .run(
+                    &self.root,
+                    &args(&["remote", "get-url", "--", name]),
+                    cancel,
+                )
+                .await?;
+            let push = self
+                .runner
+                .run(
+                    &self.root,
+                    &args(&["remote", "get-url", "--push", "--all", "--", name]),
+                    cancel,
+                )
+                .await?;
+            // Preserve a malformed multi-line URL as one value so actions can reject it.
+            let raw_push = self
+                .runner
+                .output(
+                    &self.root,
+                    &args(&[
+                        "config",
+                        "--null",
+                        "--get-all",
+                        &format!("remote.{name}.pushurl"),
+                    ]),
+                    cancel,
+                    super::runner::OUTPUT_LIMIT,
+                    false,
+                    true,
+                )
+                .await?;
+            let malformed = raw_push
+                .bytes
+                .split(|b| *b == 0)
+                .any(|value| value.iter().any(|b| *b == b'\n' || *b == b'\r'));
+            let push_text = line(&push)?;
+            remotes.push(Remote {
                 name: name.into(),
-                url: url.into(),
-            })
-            .collect())
+                url: line(&url)?.into(),
+                push_urls: if malformed {
+                    vec![push_text.into()]
+                } else {
+                    push_text.split('\n').map(Into::into).collect()
+                },
+            });
+        }
+        Ok(remotes)
     }
 }

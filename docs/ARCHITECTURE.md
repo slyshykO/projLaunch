@@ -16,7 +16,7 @@ The current app is built with:
 
 ## Repository Layout
 
-The Git read API runs in a separate Rust process on the local, WSL or SSH endpoint,
+The Git API runs in a separate Rust process on the local, WSL or SSH endpoint,
 using stdio (over SSH for remote hosts). It provides
 real status, paginated history and file diffs, with typed Tauri/Fable wrappers.
 See [the Git server guide](../crates/git-server/README.md) for methods, build steps,
@@ -71,6 +71,16 @@ Codex/Claude on that endpoint, sends the bounded snapshot over stdin, and return
 timeouts and output limits use the existing child-process runner. No repository
 write is performed. Frontend request IDs, draft edits, watcher invalidations and
 project-agent changes guard application of the result.
+
+Branch and remote mutations share the same per-worktree write gate through
+`git.branchAction` and `git.remoteAction`. Remote operations capture the reviewed
+HEAD/branch and effective remote URLs. The UI reopens repositories before writing,
+polls session-scoped `git.remoteProgress` once per second while active and uses
+`git.cancel` without releasing the write gate until the action response arrives.
+Progress/results survive tab closure in session state. Every outcome invalidates
+runtime repo IDs/cursors and refreshes history, branches, status and working diffs.
+The server uses explicit fetch/push refspecs and fast-forward-only pull; endpoint
+Git configuration supplies authentication. No schema or workspace fields are added.
 
 SQLite schema v4 adds `commit_agent_json` with JSON `null` as the legacy
 default. Project JSON accepts optional `commitAgent` (`codex` or `claude`); unknown

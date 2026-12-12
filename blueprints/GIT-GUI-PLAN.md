@@ -17,10 +17,10 @@
 Новые результаты по этому направлению записываются только в данный план.
 
 Текущее состояние плана: выполнены stage/unstage целых файлов, создание коммитов
-и работа с ветками.
+и работа с ветками, а также fetch/upstream/push и fast-forward pull.
 Создание коммитов дополнено генерацией сообщения через Codex/Claude с выбором
 агента в настройках проекта и запуском на endpoint репозитория.
-Следующий предложенный этап — синхронизация с remote; его реализация ещё не начата.
+Следующий предложенный этап — stash; его реализация ещё не начата и не утверждена.
 
 ## Отправная точка
 
@@ -42,8 +42,8 @@ stage/unstage. Нажатие на ветку по-прежнему выбира
    выполнение commit и понятное отображение результата или ошибки.
 3. **Работа с ветками — выполнено 12.12.2026:** создание, переключение и удаление веток; понятное
    поведение при незакоммиченных изменениях и конфликтах.
-4. **Синхронизация с remote:** fetch, pull, push, выбор remote/upstream,
-   отображение прогресса и расхождения историй.
+4. **Синхронизация с remote — выполнено 12.12.2026:** fetch, fast-forward pull, push,
+   выбор remote/upstream, прогресс, отмена и отображение расхождения историй.
 5. **Временное сохранение работы:** создание и просмотр stash, apply/pop/drop.
 6. **Интеграция изменений и конфликты:** merge/rebase, список конфликтов,
    переход к их разрешению, продолжение и отмена начатой операции.
@@ -69,6 +69,75 @@ stage/unstage. Нажатие на ветку по-прежнему выбира
 интерфейс к созданию коммитов. Последующие этапы начинать по выбранной задаче пользователя.
 
 ## Реализация, решения и результаты
+
+### Синхронизация с remote — выполнено 12.12.2026
+
+**Согласованный состав.** Пользователь утвердил предложенный следующий этап:
+fetch выбранного remote, настройка upstream, push существующей/новой ветки и
+pull только fast-forward. Добавлены прогресс, отмена, обработка отказов и
+обновление repository views через существующий local/WSL/SSH transport.
+
+**Интерфейс и lifecycle.** В заголовке истории доступны Fetch, Upstream, Push,
+Pull и branch/upstream/ahead/behind. Диалоги показывают endpoint, reviewed HEAD,
+remote и эффективные URL, включая все push destinations. Push отправляет один
+reviewed commit; незакоммиченные файлы не входят в отправку. Upstream можно
+настроить или очистить. При изменении HEAD/ветки/URL требуется новый обзор.
+RemoteOperation и результаты хранятся по endpoint/worktree независимо от вкладки.
+Перед записью repo открывается заново; cancel во время open предотвращает запись.
+Поздние ответы от старого operationId игнорируются. Progress опрашивается раз в
+секунду; отмена повторно сигнализируется до завершения, учитывая гонку регистрации.
+Guard остаётся до ответа операции; окно ждёт pending writes. Закрытая вкладка не
+отменяет remote operation. После любого результата сбрасываются repoId/cursors,
+обновляются history/branches/status/working diff, сохраняются совместимые selection,
+глубина/scroll и commit draft. Автоматического повтора записи нет.
+
+**Протокол и Git.** Добавлены типизированные RemoteAction/Params/Result/Progress,
+`git.remoteAction` и `git.remoteProgress`, capabilities и Tauri/AppTauri wrappers.
+Session хранит ограниченный progress только до завершения операции; progress и
+cancel используют reserved control slots. Вывод ограничен последними 8 KiB
+stderr для progress и 64 KiB для диагностики; network commands имеют timeout
+10 минут, client RPC — 21 минуту. Endpoint Git отвечает за credentials/helpers,
+terminal prompts отключены. Обзор URL учитывает insteadOf/pushInsteadOf.
+
+Fetch явно отображает heads в стандартный `refs/remotes/<remote>/*`, игнорируя
+настроенные fetch refspecs. Нет prune, tags, submodule recursion, FETCH_HEAD writes
+и auto-maintenance. Push использует explicit full-OID → remote branch refspec,
+отключает force, mirror, followTags и submodule push; matching/default refspecs
+не расширяют отправку. Upstream задаётся после успешного push и повторной проверки
+HEAD; частичный push или ошибка последующей настройки явно сообщаются. Pull
+fetch-ит выбранную ветку, повторно проверяет HEAD и operation markers, проверяет
+ancestry и применяет только `merge --ff-only` без autostash/overwrite-ignore.
+Divergence останавливается до интеграции; локально опережающая ветка не меняется.
+Очистка upstream работает и при пропавшей tracking-ветке/remote.
+
+**Проверки.** Fantomas и cargo fmt для обоих workspaces выполнены. Стандартная
+`.\make.bat build` прошла (release sidecar, Fable/Vite, debug desktop), включая
+повторную сборку с финальной компоновкой progress panel. Hooks синхронизировали все семь
+manifests/lockfiles на `0.5.4+15.ga1c040d.dirty`; они сохранены вместе с изменениями.
+Sandbox отказал npm cache/Paket restore; стандартная сборка выполнена вне sandbox.
+Git workspace: 53 tests passed (7 discovery, 8 server, 34 Git/RPC, 4 transport),
+Clippy all-targets/all-features с `-D warnings` прошёл. Native: 46 passed, 3 ignored.
+Все 19 связанных frontend scripts прошли, включая новый `test-remote-actions.mjs`.
+Добавлены 8 Git/RPC fixtures с временными bare remotes и progress/cancel runner
+fixture: fetch scope, config overrides, upstream, отказ/частичный push, dirty-file
+protection, divergence, stale HEAD/URLs и HEAD race во время fetch. Frontend
+проверяет endpoints, payloads, stale responses, cancel-before-open, progress,
+draft/selection refresh и tab/window lifecycle. Обновлены README, User Guide,
+Testing, Architecture, Remote Repositories и server API guide.
+Визуально проверены toolbar и push-review с несколькими destinations на
+изолированном HTML fixture с production CSS и native dialog. Добавленная
+проверка очистки upstream для пропавшего remote также прошла. Личный remote
+проекта не использовался; frozen handoff и личные app data не менялись.
+
+**Ограничения.** Реальные WSL/SSH endpoints и сетевые credential services не
+запускались: routing покрыт IPC fixtures, stdio/RPC и Git — локальными временными
+репозиториями. Внешний Git может изменить состояние между preflight и выполнением;
+locks принадлежат Git. При cancel/timeout/ошибке удалённая сторона уже могла
+применить изменения; нужно проверить состояние перед повтором. Remote editing,
+удаление remote-веток, tags/prune, force push и merge/rebase UI не входят в этап.
+Необычные fetch mappings могут помешать upstream setup после успешного push.
+Overlapping remote namespaces и URL с control characters отклоняются. Progress
+и outcomes не сохраняются после перезапуска приложения. Frozen handoff не менялся.
 
 ### Работа с ветками — выполнено 12.12.2026
 

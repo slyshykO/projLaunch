@@ -107,7 +107,22 @@ type Branch =
         tracking: string option
     }
 
-type Remote = { name: string; url: string }
+type Remote =
+    {
+        name: string
+        url: string
+        pushUrls: string array option
+    }
+
+type RemoteAction =
+    | FetchRemote
+    | SetUpstream of reference: string option
+    | PushRemote of remoteBranch: string * setUpstream: bool
+    | PullRemote of remoteBranch: string
+
+type RemoteProgress = { stage: string; output: string }
+
+type RemoteActionResult = { message: string; output: string }
 
 type BranchList =
     {

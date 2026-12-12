@@ -1,5 +1,10 @@
 use anyhow::{Context, Result, bail};
-use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -22,6 +27,7 @@ pub struct GitRunner {
     slots: Arc<Semaphore>,
     pub timeout: Duration,
     retain_stderr_tail: bool,
+    progress: Option<Arc<Mutex<git_protocol::RemoteProgress>>>,
 }
 
 impl Default for GitRunner {
@@ -30,11 +36,21 @@ impl Default for GitRunner {
             slots: Arc::new(Semaphore::new(8)),
             timeout: Duration::from_secs(30),
             retain_stderr_tail: false,
+            progress: None,
         }
     }
 }
 
 impl GitRunner {
+    pub(crate) fn with_remote_progress(
+        mut self,
+        progress: Arc<Mutex<git_protocol::RemoteProgress>>,
+    ) -> Self {
+        self.timeout = Duration::from_secs(600);
+        self.retain_stderr_tail = true;
+        self.progress = Some(progress);
+        self
+    }
     /// Agent CLIs can echo large prompts and progress to stderr. Drain the stream
     /// without aborting, retaining bounded final diagnostics for failed runs.
     pub(crate) fn with_stderr_tail(mut self) -> Self {
@@ -143,7 +159,7 @@ impl GitRunner {
         truncate: bool,
         allow_failure: bool,
     ) -> Result<Output> {
-        let process_name = if self.retain_stderr_tail {
+        let process_name = if self.retain_stderr_tail && self.progress.is_none() {
             "Agent"
         } else {
             "Git"
@@ -220,6 +236,11 @@ impl GitRunner {
                             errors.drain(..overflow);
                             errors.extend_from_slice(&err[..n]);
                             errors_truncated |= overflow > 0;
+                            if let Some(progress) = &self.progress {
+                                progress.lock().unwrap().output = String::from_utf8_lossy(&errors[errors.len().saturating_sub(8192)..])
+                                    .replace('\r', "\n")
+                                    .chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
+                            }
                         } else {
                             let room = STDERR_LIMIT.saturating_sub(errors.len());
                             errors.extend_from_slice(&err[..n.min(room)]);
@@ -414,6 +435,55 @@ mod tests {
                 .to_string()
                 .contains("cancelled")
         );
+        assert_stopped(&marker).await;
+    }
+
+    #[tokio::test]
+    async fn remote_progress_is_live_bounded_session_scoped_and_removed_on_completion() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let marker = dir.path().join("heartbeat");
+        let service = Arc::new(crate::api::GitService::default());
+        let session = crate::session::Session::new(service.clone(), None);
+        let other = crate::session::Session::new(service, None);
+        let operation = session.operation("remote").unwrap();
+        let progress = operation.remote_progress();
+        let command = fixture(&marker, "stderr");
+        let task = tokio::spawn(async move {
+            GitRunner::default()
+                .with_remote_progress(progress)
+                .execute(command, None, &operation.cancel, 8192, false, false)
+                .await
+        });
+        wait_started(&marker).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while session.progress("remote").unwrap().output.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let request = r#"{"jsonrpc":"2.0","id":1,"method":"git.remoteProgress","params":{"operationId":"remote"}}"#;
+        let foreign: serde_json::Value =
+            serde_json::from_str(&crate::api::git_api(other).call(request).await.unwrap()).unwrap();
+        assert!(foreign["result"].is_null());
+        let own: serde_json::Value = serde_json::from_str(
+            &crate::api::git_api(session.clone())
+                .call(request)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let output = own["result"]["output"].as_str().unwrap();
+        assert!(!output.is_empty() && output.len() <= 8192);
+        assert!(session.cancel("remote"));
+        assert!(
+            task.await
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("cancelled")
+        );
+        assert!(session.progress("remote").is_none());
         assert_stopped(&marker).await;
     }
 

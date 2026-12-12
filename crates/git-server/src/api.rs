@@ -18,7 +18,10 @@ pub struct GitService {
 fn rpc_error(error: anyhow::Error) -> Error {
     let message = format!("{error:#}");
     Error::rpc(
-        if message == "Operation cancelled" {
+        if error
+            .chain()
+            .any(|cause| cause.to_string() == "Operation cancelled")
+        {
             -32021
         } else {
             -32000
@@ -34,6 +37,8 @@ pub fn git_api(session: Arc<Session>) -> JsonRpc {
     let status = session.clone();
     let branches = session.clone();
     let branch_action = session.clone();
+    let remote_action = session.clone();
+    let remote_progress = session.clone();
     let log = session.clone();
     let files = session.clone();
     let patch = session.clone();
@@ -69,6 +74,8 @@ pub fn git_api(session: Arc<Session>) -> JsonRpc {
                         "git.status",
                         "git.branches",
                         "git.branchAction",
+                        "git.remoteAction",
+                        "git.remoteProgress",
                         "git.log",
                         "git.diffFiles",
                         "git.diff",
@@ -158,6 +165,19 @@ pub fn git_api(session: Arc<Session>) -> JsonRpc {
                     session.repo(&params.repo_id)?.branch_action(&params, &operation.cancel).await
                 }.await.map_err(rpc_error)
             }
+        })
+        .add("git.remoteAction", move |params: RemoteActionParams| {
+            let session = remote_action.clone();
+            async move {
+                async {
+                    let operation = session.operation(&params.operation_id)?;
+                    session.repo(&params.repo_id)?.remote_action(&params, operation.remote_progress(), &operation.cancel).await
+                }.await.map_err(rpc_error)
+            }
+        })
+        .add("git.remoteProgress", move |params: CancelParams| {
+            let progress = remote_progress.progress(&params.operation_id);
+            async move { Ok(progress) }
         })
         .add("git.log", move |params: LogParams| {
             let session = log.clone();

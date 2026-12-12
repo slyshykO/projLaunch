@@ -243,6 +243,38 @@ module Git =
     let cancel (endpoint: GitProtocol.Endpoint option) (operationId: string) : JS.Promise<bool> =
         invoke endpoint "git_cancel" [ "operationId" ==> operationId ]
 
+    let remoteProgress endpoint operationId : JS.Promise<GitProtocol.RemoteProgress option> =
+        invoke endpoint "git_remote_progress" [ "operationId" ==> operationId ]
+
+    let remoteAction
+        endpoint
+        repoId
+        operationId
+        action
+        (remote: GitProtocol.Remote option)
+        expectedHead
+        expectedBranch
+        : JS.Promise<GitProtocol.RemoteActionResult> =
+        let payload =
+            match action with
+            | GitProtocol.FetchRemote -> createObj [ "kind" ==> "fetch" ]
+            | GitProtocol.SetUpstream reference -> createObj [ "kind" ==> "upstream"; "reference" ==> reference ]
+            | GitProtocol.PushRemote(branch, tracking) ->
+                createObj [ "kind" ==> "push"; "remoteBranch" ==> branch; "setUpstream" ==> tracking ]
+            | GitProtocol.PullRemote branch -> createObj [ "kind" ==> "pull"; "remoteBranch" ==> branch ]
+
+        invoke
+            endpoint
+            "git_remote_action"
+            [
+                "repoId" ==> repoId
+                "operationId" ==> operationId
+                "expectedHead" ==> expectedHead
+                "expectedBranch" ==> expectedBranch
+                "remote" ==> remote
+                "action" ==> payload
+            ]
+
     let generateCommitMessage
         endpoint
         repoId

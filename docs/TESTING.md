@@ -95,6 +95,7 @@ node scripts/tests/test-ssh-endpoints.mjs
 node scripts/tests/test-parent-navigation.mjs
 node scripts/tests/test-branches.mjs
 node scripts/tests/test-branch-actions.mjs
+node scripts/tests/test-remote-actions.mjs
 node scripts/tests/test-storage-access.mjs
 node scripts/tests/test-logging.mjs
 ```
@@ -127,6 +128,15 @@ tracking setup with/without checkout, detached/unborn HEAD, dirty-index preserva
 tracked/untracked/ignored overwrite refusal, transactional create-and-switch,
 safe/force deletion, current and linked-worktree protection, stale tips, operation
 markers, unresolved conflicts and external ref locks. No real remote is contacted.
+
+Remote-action checks cover review validation, endpoint routing, progress and
+cancellation races, stale HEAD/URLs, draft preservation, tab/window lifecycles
+and refreshing after every outcome. Real Git/RPC fixtures use temporary local
+bare remotes to verify fetch scope, push refspec/config overrides, rejected and
+partially completed pushes, upstream set/clear, fast-forward pulls, divergence,
+dirty/untracked/ignored-file protection and HEAD changes during fetch. Runner
+tests verify bounded live progress, session isolation and cancellation cleanup.
+These tests never fetch from or push to the project's remote.
 AI generation tests run fake Codex/Claude executables through real Git RPC and
 verify staged-only/all-change input, binary summaries, unchanged index/HEAD/worktree,
 agent failures, invalid output, concurrent repository changes and cancellation.
