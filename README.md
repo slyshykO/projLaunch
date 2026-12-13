@@ -13,6 +13,7 @@ WSL and SSH repositories from one interface.
 - Find local and remote branches and inspect their latest commits.
 - Create local and tracking branches, switch branches and confirm safe or force deletion.
 - Fetch, configure upstreams, push branches and pull fast-forward updates with progress and cancellation.
+- Save and inspect stashes, restore staged changes, and confirm apply/pop/drop actions.
 - View changed files, unified diffs and staged, unstaged or untracked changes.
 - Stage or unstage whole files individually, by selection or by file group.
 - Create commits from staged changes with a message and clear success/error feedback.

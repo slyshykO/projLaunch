@@ -365,9 +365,47 @@ authentication and add/edit remotes with Git on that endpoint, then refresh.
 Network commands have a ten-minute process limit. Remote branch deletion, tag
 synchronization, pruning and automatic merge/rebase are not included.
 
+## Stashes
+
+Open **Stashes** above repository history. The list is shared by all worktrees
+of that repository. Select an entry to inspect **Tracked changes** (including
+staged changes), **Saved index**, and, when present, **Untracked files**. Selecting
+a file opens its saved diff; binary, empty and truncated previews are explicit.
+Your history selection and commit-message draft remain in place.
+
+- **Create stash** saves the current tracked changes and restores the index and
+  tracked working files to HEAD. Add an optional message and choose **Include
+  untracked files** to save and remove those files too. Ignored files are excluded.
+  The operation saves the changes present when Git runs. A first commit is required;
+  detached HEAD is supported. Handle changed submodules inside their worktrees first.
+- **Apply** restores the selected stash and keeps it as a backup. **Restore staged
+  changes to the index** also restores the saved staging state; clear it to use
+  Git's normal apply behavior.
+- **Pop** applies the selected stash and drops it only after successful application
+  and a fresh check of the stash list. Conflicts or a concurrent list change keep
+  the entry available. If application succeeded but dropping failed, drop the entry
+  separately after checking the working changes.
+- **Drop** requires reviewing the specific entry and confirming **Drop stash**.
+  It removes the entry from the shared stash list without changing working files.
+  The app has no undo for this action.
+
+Apply/pop can conflict with the current branch or local changes. Git's error and
+the refreshed working-tree status show the outcome; resolve conflicts with Git,
+then refresh. Create/apply are blocked during unresolved conflicts or an active
+merge/rebase/cherry-pick/revert/bisect operation. Drop remains available after review.
+
+Writes are serialized with branch, remote, index and commit operations. Closing
+the stash browser or repository tab lets a pending write finish; its result remains
+available when you reopen the tab. Normal window closing waits for it. Any result
+refreshes history, status and the stash list; failed or interrupted operations
+are never automatically retried because some changes may already have completed.
+External Git changes can invalidate a review; refresh and review again. Stashes
+persist in Git, while browser selection, reviews and feedback are session-only.
+The same workflow runs on the repository's local, WSL or SSH endpoint.
+
 ## Current Limitations
 
-- Git supports viewing, observing, whole-file stage/unstage, ordinary commits, branch changes and remote synchronization. Stash, merge/rebase, integration-operation continuation and partial staging are not implemented yet.
+- Git supports viewing, observing, whole-file stage/unstage, ordinary commits, branch changes, remote synchronization and stash workflows. Merge/rebase, integration-operation continuation and partial staging are not implemented yet.
 - Remote launch options are only wired up for VS Code.
 - Remote Git supports x86_64 Linux with glibc (Ubuntu 22.04 or compatible); remote Windows, macOS and ARM64 binaries are not supported.
 - Visual Studio launch paths are currently hard-coded for Windows installs.

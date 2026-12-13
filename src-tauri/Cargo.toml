@@ -1,6 +1,6 @@
 [package]
 name = "projlaunch"
-version = "0.5.4+15.ga1c040d"
+version = "0.5.4+18.g9308c92.dirty"
 description = "Project launcher"
 authors = ["Oleksiy Slyshyk <alexslyshyk@gmail.com>"]
 edition = "2024"

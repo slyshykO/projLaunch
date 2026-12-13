@@ -254,6 +254,8 @@ pub fn run() {
             git_host::git_branches,
             git_host::git_branch_action,
             git_host::git_remote_action,
+            git_host::git_stashes,
+            git_host::git_stash_action,
             git_host::git_remote_progress,
             git_host::git_diff_files,
             git_host::git_diff,

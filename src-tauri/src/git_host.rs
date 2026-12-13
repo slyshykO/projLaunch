@@ -397,6 +397,13 @@ pub async fn git_project_status(
 }
 command!(git_log, LogParams, LogPage, "git.log");
 command!(git_branches, RepoParams, BranchList, "git.branches");
+command!(git_stashes, RepoParams, Vec<StashEntry>, "git.stashes");
+command!(
+    git_stash_action,
+    StashActionParams,
+    StashActionResult,
+    "git.stashAction"
+);
 command!(
     git_remote_action,
     RemoteActionParams,

@@ -39,6 +39,8 @@ pub fn git_api(session: Arc<Session>) -> JsonRpc {
     let branch_action = session.clone();
     let remote_action = session.clone();
     let remote_progress = session.clone();
+    let stashes = session.clone();
+    let stash_action = session.clone();
     let log = session.clone();
     let files = session.clone();
     let patch = session.clone();
@@ -76,6 +78,8 @@ pub fn git_api(session: Arc<Session>) -> JsonRpc {
                         "git.branchAction",
                         "git.remoteAction",
                         "git.remoteProgress",
+                        "git.stashes",
+                        "git.stashAction",
                         "git.log",
                         "git.diffFiles",
                         "git.diff",
@@ -178,6 +182,24 @@ pub fn git_api(session: Arc<Session>) -> JsonRpc {
         .add("git.remoteProgress", move |params: CancelParams| {
             let progress = remote_progress.progress(&params.operation_id);
             async move { Ok(progress) }
+        })
+        .add("git.stashes", move |params: RepoParams| {
+            let session = stashes.clone();
+            async move {
+                async {
+                    let operation = session.operation(&params.operation_id)?;
+                    session.repo(&params.repo_id)?.stashes(&operation.cancel).await
+                }.await.map_err(rpc_error)
+            }
+        })
+        .add("git.stashAction", move |params: StashActionParams| {
+            let session = stash_action.clone();
+            async move {
+                async {
+                    let operation = session.operation(&params.operation_id)?;
+                    session.repo(&params.repo_id)?.stash_action(&params, &operation.cancel).await
+                }.await.map_err(rpc_error)
+            }
         })
         .add("git.log", move |params: LogParams| {
             let session = log.clone();

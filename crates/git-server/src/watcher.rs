@@ -33,6 +33,10 @@ impl Subscription {
 }
 
 fn metadata_change(path: &Path) -> u8 {
+    // Dropping a non-tip stash only rewrites its reflog, leaving refs/stash intact.
+    if path == Path::new("logs/refs/stash") {
+        return HISTORY;
+    }
     if path
         .file_name()
         .and_then(|name| name.to_str())

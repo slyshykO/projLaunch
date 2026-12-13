@@ -36,6 +36,7 @@
     <Compile Include="src/ui/RepositorySplitter.fs" />
     <Compile Include="src/ui/BranchActions.fs" />
     <Compile Include="src/ui/RemoteActions.fs" />
+    <Compile Include="src/ui/StashActions.fs" />
     <Compile Include="src/ui/Branches.fs" />
     <Compile Include="src/ui/DesktopTabs.fs" />
     <Compile Include="src/ui/ProjectEditor.fs" />

@@ -6,6 +6,7 @@ mod index;
 mod message;
 mod remote;
 pub mod runner;
+mod stash;
 mod status;
 
 use anyhow::{Context, Result, ensure};

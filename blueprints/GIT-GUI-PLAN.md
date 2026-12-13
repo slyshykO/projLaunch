@@ -1,6 +1,6 @@
 # ProjLaunch — текущая работа над Git GUI
 
-Обновлено 12 декабря 2026 года.
+Обновлено 13 декабря 2026 года.
 Главная точка входа для всех планов — [AGENTS.md](../AGENTS.md).
 Этот файл содержит направление, шаги, состояние работы и всю справку
 о реализации этого плана: принятые решения, выполненные пункты и проверки.
@@ -17,10 +17,12 @@
 Новые результаты по этому направлению записываются только в данный план.
 
 Текущее состояние плана: выполнены stage/unstage целых файлов, создание коммитов
-и работа с ветками, а также fetch/upstream/push и fast-forward pull.
+и работа с ветками, fetch/upstream/push и fast-forward pull, а также создание,
+просмотр и применение/удаление stash.
 Создание коммитов дополнено генерацией сообщения через Codex/Claude с выбором
 агента в настройках проекта и запуском на endpoint репозитория.
-Следующий предложенный этап — stash; его реализация ещё не начата и не утверждена.
+Следующий предложенный этап — merge/rebase и разрешение конфликтов;
+его реализация ещё не начата и не утверждена.
 
 ## Отправная точка
 
@@ -44,7 +46,8 @@ stage/unstage. Нажатие на ветку по-прежнему выбира
    поведение при незакоммиченных изменениях и конфликтах.
 4. **Синхронизация с remote — выполнено 12.12.2026:** fetch, fast-forward pull, push,
    выбор remote/upstream, прогресс, отмена и отображение расхождения историй.
-5. **Временное сохранение работы:** создание и просмотр stash, apply/pop/drop.
+5. **Временное сохранение работы — выполнено 13.12.2026:** создание и просмотр
+   stash, apply/pop/drop с выбором восстановления index.
 6. **Интеграция изменений и конфликты:** merge/rebase, список конфликтов,
    переход к их разрешению, продолжение и отмена начатой операции.
 
@@ -69,6 +72,78 @@ stage/unstage. Нажатие на ветку по-прежнему выбира
 интерфейс к созданию коммитов. Последующие этапы начинать по выбранной задаче пользователя.
 
 ## Реализация, решения и результаты
+
+### Временное сохранение работы — выполнено 13.12.2026
+
+**Согласованный состав.** По запросу пользователя реализован следующий шаг плана:
+создание и просмотр stash, apply/pop/drop через существующий local/WSL/SSH transport.
+Новый шаг merge/rebase этим запросом не утверждён.
+
+**Интерфейс.** Кнопка Stashes открывает список с сообщением и датой. Выбранный
+stash показывает три независимых набора: tracked-изменения относительно base,
+сохранённый index и, если есть, untracked-файлы. Просмотр использует существующие
+commit diff API с явным первым parent; сохранены binary/truncated/empty/error
+состояния и экранирование содержимого. Create сохраняет staged и unstaged вместе,
+позволяет задать сообщение и явно включить untracked; ignored не включаются.
+Apply сохраняет запись, Pop удаляет её только после успешного применения,
+Drop требует отдельного обзора. Apply/Pop предлагают восстановление index
+(`--index`, включено по умолчанию). Формы показывают endpoint, HEAD и полный OID
+stash. Список общий для linked worktrees; применение действует в открытом worktree.
+
+**Протокол и Git.** Добавлены StashEntry/Action/Params/Result, `git.stashes`,
+`git.stashAction`, capabilities и Tauri/AppTauri wrappers. Перед любой записью
+проверяется весь reviewed список OID в исходном порядке; apply/drop также
+проверяют index и OID записи. Create/apply проверяют HEAD/ветку, первый commit,
+конфликты, изменённые submodules и markers merge/rebase/cherry-pick/revert/bisect.
+Apply адресует immutable OID. Pop повторно проверяет список после apply;
+при конфликтах или изменении списка stash не удаляется, частичный результат
+сообщается явно. Git защищает локальные tracked/untracked/ignored-файлы от
+перезаписи. Submodule recursion отключена. Create отключает глобальный
+`--literal-pathspecs` только для своей команды без пользовательских pathspecs:
+иначе Git может сохранить untracked-файлы с пробелами, но не убрать их из worktree.
+Регрессионная проверка включает пробелы, Unicode rename и имя `--new [1].bin`.
+
+**Lifecycle.** Stash writes разделяют endpoint/worktree guard с index/commit/
+branch/remote operations и блокируются во время генерации commit message.
+Перед записью repo открывается заново. Поздние list/files/patch ответы проверяются
+по repository, requestId и выбранному OID. Закрытие диалога или вкладки не снимает
+pending guard; результат сохраняется в сессии по endpoint/root и показывается
+после открытия вкладки. Закрытие окна ждёт запись. Любой результат обновляет
+history/branches/status/stashes, сбрасывает runtime repoId/cursors и сохраняет
+совместимые selection/scroll и commit draft. Watcher учитывает `logs/refs/stash`,
+поэтому drop не самой новой записи обновляет также другие linked worktrees.
+Автоматического повтора записи нет.
+
+**Проверки.** Добавлены семь real Git/RPC fixtures: частично staged файлы и точное
+восстановление index, preview всех трёх деревьев, default/untracked scope, noop,
+pop/drop, конфликты, защита dirty/untracked/ignored-файлов, stale HEAD/list,
+unborn/detached, markers/locks и изменение stash stack во время apply через hook.
+Linked-worktree fixture проверяет общий список и watcher при non-tip drop.
+`test-stash-actions.mjs` покрывает review/cancel, payloads и local/WSL/SSH routing,
+stale list/files/patch responses, общий write guard, сохранение draft,
+tab/window lifecycle, ошибку и повторное открытие runtime handle.
+Git workspace: 60 tests passed (7 discovery, 8 server, 41 Git/RPC, 4 transport).
+Clippy all-targets/all-features с `-D warnings` прошёл. Native: 46 passed, 3 ignored.
+Все 20 связанных frontend regression scripts прошли на финальной Fable-сборке.
+Стандартная `.\make.bat build` прошла, включая финальный повтор после правок:
+release sidecar, Fable/Vite и debug desktop. Hooks синхронизировали все семь
+manifests/lockfiles на `0.5.4+18.g9308c92.dirty`; изменения версии сохранены.
+Sandbox отказал npm cache/Paket restore, поэтому сборка выполнена вне sandbox.
+Визуально проверены stash browser с тремя группами и diff, а также Drop review
+на изолированном HTML fixture с production CSS и native dialog.
+Выполнены Fantomas и cargo fmt для обоих workspaces. Обновлены README, User Guide,
+Testing, Architecture и server API guide. Frozen handoff и личные app data
+не менялись; операции записи проверялись только во временных репозиториях.
+
+**Ограничения.** Реальные WSL/SSH endpoints не запускались: routing проверен
+изолированными IPC fixtures, stdio/RPC и Git — локальными временными репозиториями.
+Git locks не исключают изменение внешним Git между preflight и самой командой,
+включая короткий интервал до drop. Ошибка/timeout может оставить частичный
+результат; нужно проверить обновлённое состояние перед повтором. Обычный Git
+timeout — 30 секунд, client RPC — 90 секунд; автоматического rollback нет.
+Список ограничен общим лимитом вывода runner и требует UTF-8. Нет keep-index,
+partial stash, включения ignored, stash branch/clear, отдельной progress/cancel UI
+и встроенного разрешения конфликтов. Outcomes не сохраняются после перезапуска.
 
 ### Синхронизация с remote — выполнено 12.12.2026
 

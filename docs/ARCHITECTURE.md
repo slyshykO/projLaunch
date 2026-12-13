@@ -82,6 +82,15 @@ runtime repo IDs/cursors and refreshes history, branches, status and working dif
 The server uses explicit fetch/push refspecs and fast-forward-only pull; endpoint
 Git configuration supplies authentication. No schema or workspace fields are added.
 
+Stashes use typed `git.stashes` and `git.stashAction` RPCs. The browser loads lazily
+and previews immutable stash/index/untracked commit trees through the existing
+diff API, with explicit parent 1 for the stash merge commit. Actions review HEAD,
+branch and the complete ordered stash OID list before execution. Pop applies a
+full OID, rechecks the list and only then drops the reviewed index. The frontend
+shares the per-worktree write gate and retains outcomes across tab closure.
+Stash reflog-only changes also invalidate history so non-tip drops refresh other
+worktrees. External Git writers can still race preflight checks; Git owns locks.
+
 SQLite schema v4 adds `commit_agent_json` with JSON `null` as the legacy
 default. Project JSON accepts optional `commitAgent` (`codex` or `claude`); unknown
 agents are rejected by Rust's enum. Workspace JSON stays at v3: project association

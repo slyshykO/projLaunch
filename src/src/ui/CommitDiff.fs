@@ -15,7 +15,7 @@ let private lineClass (line: string) =
     else
         ""
 
-let private PatchText (text: string) =
+let PatchText (text: string) =
     let lines = text.Split('\n')
 
     Html.pre

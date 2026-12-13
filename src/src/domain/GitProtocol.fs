@@ -124,6 +124,22 @@ type RemoteProgress = { stage: string; output: string }
 
 type RemoteActionResult = { message: string; output: string }
 
+type StashEntry =
+    {
+        index: int
+        oid: string
+        parents: string array
+        message: string
+        createdAt: string
+    }
+
+type StashAction =
+    | CreateStash of message: string * includeUntracked: bool
+    | ApplyStash of entry: StashEntry * restoreIndex: bool * pop: bool
+    | DropStash of entry: StashEntry
+
+type StashActionResult = { message: string }
+
 type BranchList =
     {
         branches: Branch array

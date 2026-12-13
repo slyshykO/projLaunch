@@ -540,6 +540,465 @@ async fn remote_pull_rechecks_head_after_fetch_and_refuses_in_progress_operation
     client.shutdown().await;
 }
 
+async fn stash_params(client: &Client, repo: &str, action: Value) -> Value {
+    let status = request(client, "git.status", json!({"repoId":repo})).await;
+    let stashes = request(client, "git.stashes", json!({"repoId":repo})).await;
+    json!({"repoId":repo, "operationId":uuid::Uuid::new_v4().to_string(),
+        "expectedHead":status["head"], "expectedBranch":status["branch"],
+        "expectedStashes":stashes.as_array().unwrap().iter().map(|entry| entry["oid"].clone()).collect::<Vec<_>>(), "action":action})
+}
+
+async fn stash_action(client: &Client, repo: &str, action: Value) -> anyhow::Result<Value> {
+    client
+        .call("git.stashAction", &stash_params(client, repo, action).await)
+        .await
+}
+
+fn stash_apply(entry: &Value, restore_index: bool, pop: bool) -> Value {
+    json!({"kind":"apply", "index":entry["index"], "oid":entry["oid"], "restoreIndex":restore_index, "pop":pop})
+}
+
+#[tokio::test]
+async fn stash_creation_inspection_and_index_restore_preserve_partial_changes() {
+    let f = Fixture::new();
+    f.write("tracked", "base\n");
+    f.write("rename", "rename me\n");
+    let head = f.commit("Base");
+    f.write("tracked", "index\n");
+    f.git(&["add", "tracked"]);
+    f.git(&["mv", "rename", "нове ім’я"]);
+    let index = f.git(&["write-tree"]);
+    f.write("tracked", "worktree\n");
+    f.write("new file", "untracked\n");
+    f.write("--new [1].bin", [0, 1, 2, 255]);
+    f.write(".git/info/exclude", "ignored\n");
+    f.write("ignored", "keep\n");
+    let (client, repo) = f.connect().await;
+    assert_eq!(
+        request(&client, "git.stashes", json!({"repoId":repo})).await,
+        json!([])
+    );
+    stash_action(
+        &client,
+        &repo,
+        json!({"kind":"create", "message":"зберегти <script>", "includeUntracked":true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        f.git(&["status", "--porcelain"]),
+        "",
+        "Saved untracked tree: {}",
+        f.git(&["ls-tree", "-r", "refs/stash^3"])
+    );
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        fs::read_to_string(f.path().join("ignored")).unwrap(),
+        "keep\n"
+    );
+    assert!(!f.path().join("new file").exists());
+    assert!(!f.path().join("--new [1].bin").exists());
+    let entries = request(&client, "git.stashes", json!({"repoId":repo})).await;
+    let entry = &entries[0];
+    assert_eq!(entry["index"], 0);
+    assert!(
+        entry["message"]
+            .as_str()
+            .unwrap()
+            .contains("зберегти <script>")
+    );
+    assert_eq!(entry["parents"].as_array().unwrap().len(), 3);
+    let tracked = json!({"kind":"commit", "oid":entry["oid"], "parent":1});
+    let files = request(
+        &client,
+        "git.diffFiles",
+        json!({"repoId":repo, "target":tracked}),
+    )
+    .await;
+    assert!(
+        files
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == "нове ім’я" && file["originalPath"] == "rename")
+    );
+    let patch = request(
+        &client,
+        "git.diff",
+        json!({"repoId":repo,"target":tracked,"path":"tracked"}),
+    )
+    .await;
+    assert!(patch["text"].as_str().unwrap().contains("+worktree"));
+    let staged = json!({"kind":"commit", "oid":entry["parents"][1], "parent":null});
+    let patch = request(
+        &client,
+        "git.diff",
+        json!({"repoId":repo,"target":staged,"path":"tracked"}),
+    )
+    .await;
+    assert!(patch["text"].as_str().unwrap().contains("+index"));
+    let untracked = json!({"kind":"commit", "oid":entry["parents"][2], "parent":null});
+    let patch = request(
+        &client,
+        "git.diff",
+        json!({"repoId":repo,"target":untracked,"path":"new file"}),
+    )
+    .await;
+    assert!(patch["text"].as_str().unwrap().contains("+untracked"));
+    let binary = request(
+        &client,
+        "git.diff",
+        json!({"repoId":repo,"target":untracked,"path":"--new [1].bin"}),
+    )
+    .await;
+    assert_eq!(binary["binary"], true);
+    stash_action(&client, &repo, stash_apply(entry, true, false))
+        .await
+        .unwrap();
+    assert_eq!(f.git(&["write-tree"]), index);
+    assert_eq!(
+        fs::read_to_string(f.path().join("tracked")).unwrap(),
+        "worktree\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.path().join("new file")).unwrap(),
+        "untracked\n"
+    );
+    assert_eq!(
+        fs::read(f.path().join("--new [1].bin")).unwrap(),
+        [0, 1, 2, 255]
+    );
+    assert_eq!(
+        request(&client, "git.stashes", json!({"repoId":repo})).await,
+        entries
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn stash_default_scope_noop_pop_and_drop_change_only_reviewed_entries() {
+    let f = Fixture::new();
+    f.write("tracked", "base\n");
+    f.commit("Base");
+    f.write("tracked", "saved\n");
+    f.git(&["add", "tracked"]);
+    f.write("leave-untracked", "keep\n");
+    let (client, repo) = f.connect().await;
+    let create = json!({"kind":"create", "message":"", "includeUntracked":false});
+    stash_action(&client, &repo, create.clone()).await.unwrap();
+    assert!(f.path().join("leave-untracked").exists());
+    let entries = request(&client, "git.stashes", json!({"repoId":repo})).await;
+    assert_eq!(entries[0]["parents"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        stash_action(&client, &repo, create.clone()).await.unwrap()["message"],
+        "No stashable changes"
+    );
+    stash_action(&client, &repo, stash_apply(&entries[0], false, true))
+        .await
+        .unwrap();
+    assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "");
+    assert_eq!(
+        fs::read_to_string(f.path().join("tracked")).unwrap(),
+        "saved\n"
+    );
+    assert_eq!(
+        request(&client, "git.stashes", json!({"repoId":repo})).await,
+        json!([])
+    );
+    stash_action(&client, &repo, create).await.unwrap();
+    let entries = request(&client, "git.stashes", json!({"repoId":repo})).await;
+    let status = f.git(&["status", "--porcelain"]);
+    stash_action(
+        &client,
+        &repo,
+        json!({"kind":"drop", "index":0, "oid":entries[0]["oid"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.git(&["status", "--porcelain"]), status);
+    assert_eq!(
+        request(&client, "git.stashes", json!({"repoId":repo})).await,
+        json!([])
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn stash_pop_conflicts_keep_the_entry_and_report_unmerged_paths() {
+    let f = Fixture::new();
+    f.write("tracked", "base\n");
+    f.commit("Base");
+    f.write("tracked", "saved\n");
+    let (client, repo) = f.connect().await;
+    stash_action(
+        &client,
+        &repo,
+        json!({"kind":"create", "message":"Conflict", "includeUntracked":false}),
+    )
+    .await
+    .unwrap();
+    let entries = request(&client, "git.stashes", json!({"repoId":repo})).await;
+    f.write("tracked", "committed elsewhere\n");
+    f.commit("Divergence");
+    let error = stash_action(&client, &repo, stash_apply(&entries[0], false, true))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("did not drop the stash"), "{error}");
+    assert_eq!(
+        request(&client, "git.stashes", json!({"repoId":repo})).await,
+        entries
+    );
+    let status = request(&client, "git.status", json!({"repoId":repo})).await;
+    assert!(
+        status["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["kind"] == "conflict")
+    );
+    assert!(
+        stash_action(&client, &repo, stash_apply(&entries[0], false, false))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Resolve conflicts")
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn stash_apply_protects_dirty_untracked_and_ignored_files() {
+    for kind in ["tracked", "untracked", "ignored"] {
+        let f = Fixture::new();
+        f.write("tracked", "base\n");
+        let head = f.commit("Base");
+        let path = if kind == "tracked" { "tracked" } else { "new" };
+        f.write(path, "saved\n");
+        let (client, repo) = f.connect().await;
+        stash_action(
+            &client,
+            &repo,
+            json!({"kind":"create", "message":"", "includeUntracked":true}),
+        )
+        .await
+        .unwrap();
+        let entries = request(&client, "git.stashes", json!({"repoId":repo})).await;
+        f.write(path, "local\n");
+        if kind == "ignored" {
+            f.write(".git/info/exclude", "new\n");
+        }
+        assert!(
+            stash_action(&client, &repo, stash_apply(&entries[0], true, true))
+                .await
+                .is_err(),
+            "{kind}"
+        );
+        assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(fs::read_to_string(f.path().join(path)).unwrap(), "local\n");
+        assert_eq!(
+            request(&client, "git.stashes", json!({"repoId":repo})).await,
+            entries
+        );
+        client.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn stash_rejects_stale_lists_heads_invalid_messages_and_operation_markers() {
+    let f = Fixture::new();
+    let (client, repo) = f.connect().await;
+    assert_eq!(
+        request(&client, "git.stashes", json!({"repoId":repo})).await,
+        json!([])
+    );
+    let create = json!({"kind":"create", "message":"", "includeUntracked":false});
+    assert!(
+        stash_action(&client, &repo, create.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("first commit")
+    );
+    f.write("tracked", "base\n");
+    let head = f.commit("Base");
+    f.write("tracked", "saved\n");
+    for message in ["\0".to_string(), "x".repeat(65537)] {
+        assert!(
+            stash_action(
+                &client,
+                &repo,
+                json!({"kind":"create", "message":message, "includeUntracked":false})
+            )
+            .await
+            .is_err()
+        );
+    }
+    for marker in [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "BISECT_LOG",
+    ] {
+        f.write(&format!(".git/{marker}"), &head);
+        assert!(
+            stash_action(&client, &repo, create.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("operation in progress")
+        );
+        fs::remove_file(f.path().join(format!(".git/{marker}"))).unwrap();
+    }
+    let params = stash_params(&client, &repo, create.clone()).await;
+    f.git(&["switch", "-c", "other"]);
+    assert!(
+        client
+            .call::<_, Value>("git.stashAction", &params)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("HEAD or branch changed")
+    );
+    f.git(&["switch", "--detach"]);
+    stash_action(&client, &repo, create.clone()).await.unwrap();
+    let entries = request(&client, "git.stashes", json!({"repoId":repo})).await;
+    let params = stash_params(
+        &client,
+        &repo,
+        json!({"kind":"drop", "index":0, "oid":entries[0]["oid"]}),
+    )
+    .await;
+    f.write("tracked", "new saved\n");
+    stash_action(&client, &repo, create).await.unwrap();
+    assert!(
+        client
+            .call::<_, Value>("git.stashAction", &params)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Stash list changed")
+    );
+    assert!(
+        stash_action(
+            &client,
+            &repo,
+            json!({"kind":"drop", "index":0, "oid":head})
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Stash changed")
+    );
+    let entries = request(&client, "git.stashes", json!({"repoId":repo})).await;
+    f.write(".git/index.lock", "held");
+    assert!(
+        stash_action(&client, &repo, stash_apply(&entries[0], true, true))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        request(&client, "git.stashes", json!({"repoId":repo})).await,
+        entries
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn stash_pop_keeps_entries_when_the_list_changes_during_apply() {
+    let f = Fixture::new();
+    f.write("tracked", "base\n");
+    f.commit("Base");
+    f.write("tracked", "first\n");
+    f.git(&["stash", "push", "-m", "first"]);
+    f.write("tracked", "second\n");
+    f.git(&["stash", "push", "-m", "second"]);
+    let (client, repo) = f.connect().await;
+    let entries = request(&client, "git.stashes", json!({"repoId":repo})).await;
+    let oid = entries[1]["oid"].as_str().unwrap();
+    f.git(&["config", "core.hooksPath", ".git/hooks"]);
+    f.write(
+        ".git/hooks/post-index-change",
+        format!("#!/bin/sh\ngit stash store -m concurrent {oid}\n"),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            f.path().join(".git/hooks/post-index-change"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let error = stash_action(&client, &repo, stash_apply(&entries[0], false, true))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Stash applied, but the list changed"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(f.path().join("tracked")).unwrap(),
+        "second\n"
+    );
+    let current = request(&client, "git.stashes", json!({"repoId":repo})).await;
+    assert!(
+        current
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["oid"] == entries[0]["oid"])
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn stash_lists_are_shared_and_non_tip_drop_invalidates_linked_worktrees() {
+    let f = Fixture::new();
+    f.write("tracked", "base\n");
+    f.commit("Base");
+    for text in ["first", "second"] {
+        f.write("tracked", text);
+        f.git(&["stash", "push", "-m", text]);
+    }
+    let linked = TempDir::new().unwrap();
+    let root = linked.path().join("linked");
+    f.git(&["worktree", "add", "-b", "linked", root.to_str().unwrap()]);
+    let (client, repo) = f.connect().await;
+    let other = request(&client, "repo.open", json!({"path":root})).await;
+    let other_id = other["repoId"].as_str().unwrap();
+    let before = request(&client, "git.stashes", json!({"repoId":repo})).await;
+    assert_eq!(
+        request(&client, "git.stashes", json!({"repoId":other_id})).await,
+        before
+    );
+    let mut events = client.events();
+    client
+        .call::<_, bool>(
+            "repo.subscribe",
+            &json!({"repoId":other_id,"subscriptionId":"stash-watch"}),
+        )
+        .await
+        .unwrap();
+    drain_events(&mut events).await;
+    stash_action(
+        &client,
+        &repo,
+        json!({"kind":"drop", "index":1,"oid":before[1]["oid"]}),
+    )
+    .await
+    .unwrap();
+    assert!(changed(&mut events, true).await.history);
+    let after = request(&client, "git.stashes", json!({"repoId":other_id})).await;
+    assert_eq!(after.as_array().unwrap().len(), 1);
+    assert_eq!(after[0]["oid"], before[0]["oid"]);
+    client.shutdown().await;
+}
+
 #[tokio::test]
 async fn branch_creation_switching_and_tracking_preserve_local_changes() {
     let f = Fixture::new();

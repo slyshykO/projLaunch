@@ -96,6 +96,7 @@ node scripts/tests/test-parent-navigation.mjs
 node scripts/tests/test-branches.mjs
 node scripts/tests/test-branch-actions.mjs
 node scripts/tests/test-remote-actions.mjs
+node scripts/tests/test-stash-actions.mjs
 node scripts/tests/test-storage-access.mjs
 node scripts/tests/test-logging.mjs
 ```
@@ -137,6 +138,15 @@ partially completed pushes, upstream set/clear, fast-forward pulls, divergence,
 dirty/untracked/ignored-file protection and HEAD changes during fetch. Runner
 tests verify bounded live progress, session isolation and cancellation cleanup.
 These tests never fetch from or push to the project's remote.
+
+Stash checks cover creation with optional untracked files, preservation of partial
+staging and ignored files, Unicode/space/option-like/literal-wildcard paths, saved
+tracked/index/untracked diffs, binary previews, no-op creation, apply/pop/drop,
+conflicts, overwrite refusal, stale HEAD/list/index guards and active-operation
+markers. Real fixtures also change the stash list from a post-index-change hook
+during pop and verify non-tip drop notifications across linked worktrees. Frontend
+fixtures cover review/confirmation, payloads, local/WSL/SSH routing, stale file and
+patch replies, write serialization, refresh, draft retention and tab/window lifecycle.
 AI generation tests run fake Codex/Claude executables through real Git RPC and
 verify staged-only/all-change input, binary summaries, unchanged index/HEAD/worktree,
 agent failures, invalid output, concurrent repository changes and cancellation.

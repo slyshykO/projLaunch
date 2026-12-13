@@ -243,6 +243,51 @@ module Git =
     let cancel (endpoint: GitProtocol.Endpoint option) (operationId: string) : JS.Promise<bool> =
         invoke endpoint "git_cancel" [ "operationId" ==> operationId ]
 
+    let stashes endpoint repoId operationId : JS.Promise<GitProtocol.StashEntry array> =
+        invoke endpoint "git_stashes" [ "repoId" ==> repoId; "operationId" ==> operationId ]
+
+    let stashAction
+        endpoint
+        repoId
+        operationId
+        action
+        expectedHead
+        expectedBranch
+        (expectedStashes: string array)
+        : JS.Promise<GitProtocol.StashActionResult> =
+        let payload =
+            match action with
+            | GitProtocol.CreateStash(message, includeUntracked) ->
+                createObj
+                    [
+                        "kind" ==> "create"
+                        "message" ==> message
+                        "includeUntracked" ==> includeUntracked
+                    ]
+            | GitProtocol.ApplyStash(entry, restoreIndex, pop) ->
+                createObj
+                    [
+                        "kind" ==> "apply"
+                        "index" ==> entry.index
+                        "oid" ==> entry.oid
+                        "restoreIndex" ==> restoreIndex
+                        "pop" ==> pop
+                    ]
+            | GitProtocol.DropStash entry ->
+                createObj [ "kind" ==> "drop"; "index" ==> entry.index; "oid" ==> entry.oid ]
+
+        invoke
+            endpoint
+            "git_stash_action"
+            [
+                "repoId" ==> repoId
+                "operationId" ==> operationId
+                "action" ==> payload
+                "expectedHead" ==> expectedHead
+                "expectedBranch" ==> expectedBranch
+                "expectedStashes" ==> expectedStashes
+            ]
+
     let remoteProgress endpoint operationId : JS.Promise<GitProtocol.RemoteProgress option> =
         invoke endpoint "git_remote_progress" [ "operationId" ==> operationId ]
 

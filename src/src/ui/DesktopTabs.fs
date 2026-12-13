@@ -340,6 +340,7 @@ let private HistoryPanel (tab: RepositoryTab) (dispatch: Msg -> unit) =
                     [
                         repositoryHeading
                         RemoteActions.Toolbar tab dispatch
+                        StashActions.Toolbar tab dispatch
                         Html.button
                             [
                                 prop.type' "button"
@@ -586,6 +587,8 @@ let RepositoryPanel (tab: RepositoryTab) (dispatch: Msg -> unit) =
                             prop.children
                                 [
                                     RemoteActions.Progress tab dispatch
+                                    if tab.stashBrowser.IsNone then
+                                        StashActions.Outcome tab
                                     Html.div
                                         [
                                             prop.className "flex-1 min-h-0"
@@ -595,6 +598,9 @@ let RepositoryPanel (tab: RepositoryTab) (dispatch: Msg -> unit) =
                         ]
                     match tab.remoteDialog with
                     | Some draft -> RemoteActions.Dialog tab draft dispatch
+                    | None -> ()
+                    match tab.stashBrowser with
+                    | Some browser -> StashActions.Dialog tab browser dispatch
                     | None -> ()
                 ]
         ]

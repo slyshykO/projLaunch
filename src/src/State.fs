@@ -99,6 +99,42 @@ type RemoteOperation =
         outcome: Result<GitProtocol.RemoteActionResult, string> option
     }
 
+type StashReview =
+    {
+        action: GitProtocol.StashAction
+        expectedHead: string option
+        expectedBranch: string option
+        expectedStashes: string array
+    }
+
+type StashBrowser =
+    {
+        entries: GitProtocol.StashEntry array
+        requestId: string option
+        hasLoaded: bool
+        error: string option
+        selected: GitProtocol.StashEntry option
+        groups: (string * GitProtocol.DiffTarget * GitProtocol.DiffFile array) array
+        filesRequestId: string option
+        filesError: string option
+        diff: CommitDiff option
+        review: StashReview option
+    }
+
+let private emptyStashBrowser =
+    {
+        entries = [||]
+        requestId = None
+        hasLoaded = false
+        error = None
+        selected = None
+        groups = [||]
+        filesRequestId = None
+        filesError = None
+        diff = None
+        review = None
+    }
+
 type RepositoryTab =
     {
         endpoint: GitProtocol.Endpoint option
@@ -136,6 +172,8 @@ type RepositoryTab =
         branchOutcome: Result<string, string> option
         remoteDialog: RemoteDialog option
         remoteOperation: RemoteOperation option
+        stashBrowser: StashBrowser option
+        stashOutcome: Result<string, string> option
     }
 
 type Msg =
@@ -196,6 +234,23 @@ type Msg =
     | CancelRemoteAction of string
     | PollRemoteOperations
     | OnRemoteProgress of string * string * Result<GitProtocol.RemoteProgress option, exn>
+    | OpenStashes of string
+    | CloseStashes of string
+    | RefreshStashes of string
+    | OnStashes of string * string * Result<GitProtocol.StashEntry array, exn>
+    | SelectStash of string * GitProtocol.StashEntry
+    | OnStashFiles of
+        string *
+        string *
+        string *
+        Result<(string * GitProtocol.DiffTarget * GitProtocol.DiffFile array) array, exn>
+    | SelectStashFile of string * GitProtocol.DiffTarget * GitProtocol.DiffFile
+    | OnStashPatch of string * string * Result<GitProtocol.Patch, exn>
+    | ReviewStashAction of string * GitProtocol.StashAction
+    | EditStashAction of string * GitProtocol.StashAction
+    | CloseStashReview of string
+    | ApplyStashAction of string
+    | OnStashAction of GitProtocol.Endpoint option * string * string * Result<GitProtocol.StashActionResult, exn>
     | SelectCommitProject of string * string
     | GenerateCommitMessage of string
     | OnCommitGenerationOpened of string * string * Result<GitProtocol.Repository, exn>
@@ -310,6 +365,7 @@ type State =
         commitDrafts: Map<string, CommitDraft>
         branchOutcomes: Map<string, Result<string, string>>
         remoteOperations: Map<string, RemoteOperation>
+        stashOutcomes: Map<string, Result<string, string>>
         projectEditor: ProjectData option
         isProjectSaving: bool
         projectSaveError: string option
@@ -365,6 +421,7 @@ let init () =
             commitDrafts = Map.empty
             branchOutcomes = Map.empty
             remoteOperations = Map.empty
+            stashOutcomes = Map.empty
             projectEditor = None
             isProjectSaving = false
             projectSaveError = None
@@ -416,6 +473,8 @@ let private newRepositoryTab endpoint root name =
         branchOutcome = None
         remoteDialog = None
         remoteOperation = None
+        stashBrowser = None
+        stashOutcome = None
         history =
             {
                 repoId = None
@@ -551,6 +610,59 @@ let private setRemoteOperation key operation state =
                 else
                     tab)
     }
+
+let stashTargets (entry: GitProtocol.StashEntry) =
+    [|
+        if entry.parents.Length >= 2 then
+            "Tracked changes", GitProtocol.Commit(entry.oid, Some 1)
+            "Saved index", GitProtocol.Commit(entry.parents[1], None)
+        if entry.parents.Length >= 3 then
+            "Untracked files", GitProtocol.Commit(entry.parents[2], None)
+    |]
+
+let canReviewStash (tab: RepositoryTab) =
+    tab.gitWriteRequestId.IsNone
+    && tab.commitGeneration.IsNone
+    && tab.history.requestId.IsNone
+    && not tab.statusInvalidated
+    && not tab.historyInvalidated
+    && (tab.stashBrowser
+        |> Option.exists (fun browser -> browser.hasLoaded && browser.requestId.IsNone && browser.error.IsNone))
+
+let canApplyStashAction (tab: RepositoryTab) =
+    canReviewStash tab
+    && (tab.stashBrowser
+        |> Option.exists (fun browser ->
+            browser.review
+            |> Option.exists (fun review ->
+                let current = browser.entries |> Array.map (fun entry -> entry.oid)
+
+                let validEntry (entry: GitProtocol.StashEntry) =
+                    browser.entries
+                    |> Array.exists (fun item -> item.index = entry.index && item.oid = entry.oid)
+
+                current = review.expectedStashes
+                && (match review.action with
+                    | GitProtocol.DropStash entry -> validEntry entry
+                    | action ->
+                        match tab.workingTree with
+                        | Some(Ok status) when
+                            status.head.IsSome
+                            && status.head = review.expectedHead
+                            && status.branch = review.expectedBranch
+                            && (status.entries
+                                |> Array.forall (fun entry ->
+                                    entry.kind <> "conflict" && not (entry.submodule.StartsWith "S")))
+                            ->
+                            match action with
+                            | GitProtocol.CreateStash(message, untracked) ->
+                                message.Length <= 65536
+                                && not (message.Contains '\000')
+                                && (status.entries
+                                    |> Array.exists (fun entry -> untracked || entry.kind <> "untracked"))
+                            | GitProtocol.ApplyStash(entry, _, _) -> validEntry entry
+                            | _ -> false
+                        | _ -> false))))
 
 let canChangeIndex (tab: RepositoryTab) =
     tab.gitWriteRequestId.IsNone
@@ -1011,6 +1123,8 @@ let rec private updateCore msg state =
                 { newRepositoryTab repository.endpoint repository.root repository.name with
                     branchOutcome =
                         Map.tryFind (GitProtocol.repositoryKey repository.endpoint repository.root) state.branchOutcomes
+                    stashOutcome =
+                        Map.tryFind (GitProtocol.repositoryKey repository.endpoint repository.root) state.stashOutcomes
                     remoteOperation =
                         Map.tryFind
                             (GitProtocol.repositoryKey repository.endpoint repository.root)
@@ -1736,6 +1850,423 @@ let rec private updateCore msg state =
                     Cmd.ofMsg ContinueWindowClose
                 ]
         | _ -> state, Cmd.none
+
+    | OpenStashes id ->
+        changeTab
+            id
+            (fun tab ->
+                { tab with
+                    stashBrowser = tab.stashBrowser |> Option.orElse (Some emptyStashBrowser)
+                })
+            state,
+        Cmd.ofMsg (RefreshStashes id)
+
+    | CloseStashes id -> changeTab id (fun tab -> { tab with stashBrowser = None }) state, Cmd.none
+
+    | RefreshStashes id ->
+        match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
+        | Some tab when
+            tab.gitWriteRequestId.IsNone
+            && (tab.stashBrowser |> Option.exists (fun browser -> browser.requestId.IsNone))
+            ->
+            let requestId = Guid.NewGuid().ToString()
+
+            let read () =
+                promise {
+                    let! repo =
+                        AppTauri.Git.openRepository tab.endpoint tab.root ("stash-list-open-" + requestId)
+
+                    return! AppTauri.Git.stashes tab.endpoint repo.repoId requestId
+                }
+
+            changeTab
+                id
+                (fun tab ->
+                    { tab with
+                        stashBrowser =
+                            tab.stashBrowser
+                            |> Option.map (fun browser ->
+                                { browser with
+                                    requestId = Some requestId
+                                    error = None
+                                })
+                    })
+                state,
+            Cmd.OfPromise.either read () (fun value -> OnStashes(id, requestId, Ok value)) (fun error ->
+                OnStashes(id, requestId, Error error))
+        | _ -> state, Cmd.none
+
+    | OnStashes(id, requestId, result) ->
+        let change (browser: StashBrowser) =
+            if browser.requestId <> Some requestId then
+                browser
+            else
+                match result with
+                | Error error ->
+                    { browser with
+                        requestId = None
+                        error = Some(string error)
+                    }
+                | Ok entries ->
+                    let selected =
+                        browser.selected
+                        |> Option.bind (fun selected ->
+                            entries
+                            |> Array.tryFind (fun entry -> entry.oid = selected.oid && entry.index = selected.index)
+                            |> Option.orElseWith (fun () ->
+                                entries |> Array.tryFind (fun entry -> entry.oid = selected.oid)))
+
+                    { browser with
+                        entries = entries
+                        requestId = None
+                        error = None
+                        hasLoaded = true
+                        selected = selected
+                        groups = if selected.IsSome then browser.groups else [||]
+                        filesRequestId = if selected.IsSome then browser.filesRequestId else None
+                        filesError = if selected.IsSome then browser.filesError else None
+                        diff = if selected.IsSome then browser.diff else None
+                    }
+
+        changeTab
+            id
+            (fun tab ->
+                { tab with
+                    stashBrowser = Option.map change tab.stashBrowser
+                })
+            state,
+        Cmd.none
+
+    | SelectStash(id, entry) ->
+        match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
+        | Some tab when
+            tab.gitWriteRequestId.IsNone
+            && (tab.stashBrowser
+                |> Option.exists (fun browser ->
+                    browser.entries
+                    |> Array.exists (fun item -> item.oid = entry.oid && item.index = entry.index)))
+            ->
+            let requestId = Guid.NewGuid().ToString()
+
+            let read () =
+                promise {
+                    let! repo =
+                        AppTauri.Git.openRepository tab.endpoint tab.root ("stash-files-open-" + requestId)
+
+                    let groups = ResizeArray<_>()
+
+                    for label, target in stashTargets entry do
+                        let! files =
+                            AppTauri.Git.diffFiles
+                                tab.endpoint
+                                repo.repoId
+                                (requestId + "-" + string groups.Count)
+                                target
+
+                        groups.Add(label, target, files)
+
+                    return groups.ToArray()
+                }
+
+            let change browser =
+                { browser with
+                    selected = Some entry
+                    groups = [||]
+                    filesRequestId = Some requestId
+                    filesError = None
+                    diff = None
+                    review = None
+                }
+
+            changeTab
+                id
+                (fun tab ->
+                    { tab with
+                        stashBrowser = Option.map change tab.stashBrowser
+                    })
+                state,
+            Cmd.OfPromise.either read () (fun groups -> OnStashFiles(id, entry.oid, requestId, Ok groups)) (fun error ->
+                OnStashFiles(id, entry.oid, requestId, Error error))
+        | _ -> state, Cmd.none
+
+    | OnStashFiles(id, oid, requestId, result) ->
+        let change browser =
+            if
+                browser.filesRequestId <> Some requestId
+                || (browser.selected |> Option.map (fun entry -> entry.oid)) <> Some oid
+            then
+                browser
+            else
+                match result with
+                | Ok groups ->
+                    { browser with
+                        filesRequestId = None
+                        groups = groups
+                        filesError = None
+                    }
+                | Error error ->
+                    { browser with
+                        filesRequestId = None
+                        filesError = Some(string error)
+                    }
+
+        changeTab
+            id
+            (fun tab ->
+                { tab with
+                    stashBrowser = Option.map change tab.stashBrowser
+                })
+            state,
+        Cmd.none
+
+    | SelectStashFile(id, target, file) ->
+        match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
+        | Some tab when
+            tab.gitWriteRequestId.IsNone
+            && (tab.stashBrowser
+                |> Option.exists (fun browser ->
+                    browser.groups
+                    |> Array.exists (fun (_, group, files) -> target = group && files |> Array.contains file)))
+            ->
+            let requestId = Guid.NewGuid().ToString()
+
+            let read () =
+                promise {
+                    let! repo =
+                        AppTauri.Git.openRepository tab.endpoint tab.root ("stash-patch-open-" + requestId)
+
+                    return! AppTauri.Git.diff tab.endpoint repo.repoId requestId target file.path
+                }
+
+            let change (browser: StashBrowser) =
+                { browser with
+                    diff =
+                        Some
+                            {
+                                file = file
+                                target = target
+                                requestId = Some requestId
+                                patch = None
+                                error = None
+                            }
+                }
+
+            changeTab
+                id
+                (fun tab ->
+                    { tab with
+                        stashBrowser = Option.map change tab.stashBrowser
+                    })
+                state,
+            Cmd.OfPromise.either read () (fun patch -> OnStashPatch(id, requestId, Ok patch)) (fun error ->
+                OnStashPatch(id, requestId, Error error))
+        | _ -> state, Cmd.none
+
+    | OnStashPatch(id, requestId, result) ->
+        let changeDiff (diff: CommitDiff) =
+            if diff.requestId <> Some requestId then
+                diff
+            else
+                match result with
+                | Ok patch ->
+                    { diff with
+                        requestId = None
+                        patch = Some patch
+                        error = None
+                    }
+                | Error error ->
+                    { diff with
+                        requestId = None
+                        error = Some(string error)
+                    }
+
+        let change (browser: StashBrowser) =
+            { browser with
+                diff = Option.map changeDiff browser.diff
+            }
+
+        changeTab
+            id
+            (fun tab ->
+                { tab with
+                    stashBrowser = Option.map change tab.stashBrowser
+                })
+            state,
+        Cmd.none
+
+    | ReviewStashAction(id, action) ->
+        match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
+        | Some tab when canReviewStash tab && not state.isWindowClosePending ->
+            let status =
+                tab.workingTree
+                |> Option.bind (function
+                    | Ok status -> Some status
+                    | _ -> None)
+
+            let change browser =
+                let review =
+                    {
+                        action = action
+                        expectedHead = status |> Option.bind (fun s -> s.head)
+                        expectedBranch = status |> Option.bind (fun s -> s.branch)
+                        expectedStashes = browser.entries |> Array.map (fun entry -> entry.oid)
+                    }
+
+                { browser with review = Some review }
+
+            changeTab
+                id
+                (fun tab ->
+                    { tab with
+                        stashBrowser = Option.map change tab.stashBrowser
+                    })
+                state,
+            Cmd.none
+        | _ -> state, Cmd.none
+
+    | EditStashAction(id, action) ->
+        let change browser =
+            { browser with
+                review = browser.review |> Option.map (fun review -> { review with action = action })
+            }
+
+        changeTab
+            id
+            (fun tab ->
+                if tab.gitWriteRequestId.IsSome then
+                    tab
+                else
+                    { tab with
+                        stashBrowser = Option.map change tab.stashBrowser
+                    })
+            state,
+        Cmd.none
+
+    | CloseStashReview id ->
+        changeTab
+            id
+            (fun tab ->
+                if tab.gitWriteRequestId.IsSome then
+                    tab
+                else
+                    { tab with
+                        stashBrowser = tab.stashBrowser |> Option.map (fun browser -> { browser with review = None })
+                    })
+            state,
+        Cmd.none
+
+    | ApplyStashAction id ->
+        match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
+        | Some tab when canApplyStashAction tab && not state.isWindowClosePending ->
+            let key = GitProtocol.repositoryKey tab.endpoint tab.root
+
+            if Map.containsKey key state.pendingGitWrites then
+                state, Cmd.none
+            else
+                let requestId = Guid.NewGuid().ToString()
+                let review = tab.stashBrowser.Value.review.Value
+
+                let write () =
+                    promise {
+                        let! repo =
+                            AppTauri.Git.openRepository tab.endpoint tab.root ("stash-write-open-" + requestId)
+
+                        return!
+                            AppTauri.Git.stashAction
+                                tab.endpoint
+                                repo.repoId
+                                requestId
+                                review.action
+                                review.expectedHead
+                                review.expectedBranch
+                                review.expectedStashes
+                    }
+
+                let invalidateDiff (diff: CommitDiff) = { diff with requestId = None }
+
+                let invalidateBrowser (browser: StashBrowser) = { browser with requestId = None }
+
+                let invalidateSelection (selection: CommitFiles) =
+                    if selection.commit.IsSome then
+                        selection
+                    else
+                        { selection with
+                            requestId = None
+                            diff = Option.map invalidateDiff selection.diff
+                        }
+
+                let tabs =
+                    state.repositoryTabs
+                    |> List.map (fun item ->
+                        if GitProtocol.repositoryKey item.endpoint item.root <> key then
+                            item
+                        else
+                            { item with
+                                gitWriteRequestId = Some requestId
+                                stashOutcome = None
+                                stashBrowser = Option.map invalidateBrowser item.stashBrowser
+                                selection = Option.map invalidateSelection item.selection
+                            })
+
+                { state with
+                    pendingGitWrites = Map.add key requestId state.pendingGitWrites
+                    stashOutcomes = Map.remove key state.stashOutcomes
+                    repositoryTabs = tabs
+                },
+                Cmd.OfPromise.either
+                    write
+                    ()
+                    (fun result -> OnStashAction(tab.endpoint, tab.root, requestId, Ok result))
+                    (fun error -> OnStashAction(tab.endpoint, tab.root, requestId, Error error))
+        | _ -> state, Cmd.none
+
+    | OnStashAction(endpoint, root, requestId, result) ->
+        let key = GitProtocol.repositoryKey endpoint root
+
+        if Map.tryFind key state.pendingGitWrites <> Some requestId then
+            state, Cmd.none
+        else
+            let outcome =
+                result
+                |> Result.map (fun result -> result.message)
+                |> Result.mapError (fun error ->
+                    string error
+                    + "\nInspect the refreshed stash list and working changes before retrying; the operation may have partially completed.")
+
+            let tabs =
+                state.repositoryTabs
+                |> List.map (fun tab ->
+                    if GitProtocol.repositoryKey tab.endpoint tab.root <> key then
+                        tab
+                    else
+                        { tab with
+                            gitWriteRequestId = None
+                            stashOutcome = Some outcome
+                            historyInvalidated = true
+                            statusInvalidated = true
+                            history =
+                                { tab.history with
+                                    repoId = None
+                                    nextCursor = None
+                                }
+                            stashBrowser =
+                                tab.stashBrowser |> Option.map (fun browser -> { browser with review = None })
+                        })
+
+            { state with
+                pendingGitWrites = Map.remove key state.pendingGitWrites
+                stashOutcomes = Map.add key outcome state.stashOutcomes
+                repositoryTabs = tabs
+            },
+            Cmd.batch
+                [
+                    Cmd.ofMsg (GitChanged(endpoint, root, true, true))
+                    for tab in tabs do
+                        if GitProtocol.repositoryKey tab.endpoint tab.root = key then
+                            Cmd.ofMsg (RefreshWatchedRepository tab.id)
+                            Cmd.ofMsg (RefreshStashes tab.id)
+                    Cmd.ofMsg ContinueWindowClose
+                ]
 
     | CreateCommit id ->
         match state.repositoryTabs |> List.tryFind (fun tab -> tab.id = id) with
@@ -2903,6 +3434,8 @@ let rec private updateCore msg state =
                     navigation
                     if selected then
                         Cmd.ofMsg (RefreshCommitFiles id)
+                    if original.stashBrowser.IsSome then
+                        Cmd.ofMsg (RefreshStashes id)
                 ]
 
     | OnRepositoryHistory(id, requestId, append, result) ->

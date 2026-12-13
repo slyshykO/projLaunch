@@ -175,6 +175,57 @@ pub struct BranchList {
     pub current_branch: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StashEntry {
+    pub index: usize,
+    pub oid: String,
+    pub parents: Vec<String>,
+    pub message: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum StashAction {
+    Create {
+        message: String,
+        include_untracked: bool,
+    },
+    Apply {
+        index: usize,
+        oid: String,
+        restore_index: bool,
+        pop: bool,
+    },
+    Drop {
+        index: usize,
+        oid: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StashActionParams {
+    pub repo_id: String,
+    pub operation_id: String,
+    pub expected_head: Option<String>,
+    pub expected_branch: Option<String>,
+    pub expected_stashes: Vec<String>,
+    pub action: StashAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StashActionResult {
+    pub message: String,
+}
+
 /// Explicit branch actions; all start/target OIDs refer to the reviewed snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(

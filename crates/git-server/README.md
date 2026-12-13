@@ -189,6 +189,8 @@ notifications have no side effects. Batch requests return `-32005`.
 | `git.branchAction` | `repoId`, `operationId`, `expectedHead`, `expectedBranch`, `action` | `true` after a branch mutation succeeds |
 | `git.remoteAction` | `repoId`, `operationId`, `expectedHead`, `expectedBranch`, `remote`, `action` | `{ "message": "...", "output": "..." }` |
 | `git.remoteProgress` | the running action's `operationId` | `{ "stage": "...", "output": "..." }`, or null |
+| `git.stashes` | `repoId`, `operationId` | ordered `{index, oid, parents, message, createdAt}` entries |
+| `git.stashAction` | `repoId`, `operationId`, `expectedHead`, `expectedBranch`, `expectedStashes`, `action` | `{ "message": "..." }` |
 | `git.log` | `repoId`, `operationId`, optional `cursor`, `limit` | commits and optional `nextCursor` |
 | `git.diffFiles` | `repoId`, `operationId`, `target` | paths, rename source and status |
 | `git.diff` | `repoId`, `operationId`, `target`, `path` | text, binary/truncated/untracked flags |
@@ -298,6 +300,39 @@ client allows 21 minutes for the full RPC. Authentication uses endpoint Git
 configuration and helpers, with terminal prompts disabled. External clients can
 still race the preflight checks; Git owns the ref/index locks. Refresh after all
 outcomes, and wait for the action response after requesting cancellation.
+
+`git.stashes` and `git.stashAction` are additive protocol v1 capabilities. Listing
+uses NUL-framed stash reflog records; `index` is the current zero-based selector,
+while `oid` identifies immutable content. Lists are shared by linked worktrees.
+Normal output/frame limits apply; oversized lists fail explicitly. Supported actions:
+
+- `{ "kind": "create", "message": "work in progress", "includeUntracked": false }`
+- `{ "kind": "apply", "index": 0, "oid": "<full OID>", "restoreIndex": true, "pop": false }`
+- `{ "kind": "drop", "index": 0, "oid": "<full OID>" }`
+
+`expectedStashes` is the complete ordered OID list reviewed by the caller. All
+actions check it; apply/drop also check the selected index/OID. Create/apply require
+matching HEAD/branch, a first commit, no conflicts, no changed submodules and no
+active integration/bisect markers. Detached HEAD is supported. Creation uses
+`stash push --no-keep-index` with an explicit untracked choice, no ignored files,
+no pathspec and no submodule recursion. Messages are limited to 65536 UTF-8 bytes
+without NUL. Only this no-pathspec creation command disables the runner's inherited
+literal pathspec mode, because stash internally builds pathspecs to clean saved
+untracked files; inheriting literal mode can leave names containing spaces behind.
+
+Apply uses the full stash OID, optionally with `--index`. Pop performs apply first,
+then rechecks the entire list before dropping its reviewed selector. Failure or
+conflicts do not trigger a drop. A post-apply failure says to inspect changes and
+drop separately rather than applying twice. Drop never alters the working tree.
+Git owns locks, so preflight checks cannot exclude races with external clients.
+Commands have ordinary runner limits; errors/timeouts may follow partial changes.
+Clients must refresh after every outcome and never automatically retry mutations.
+
+Saved tracked changes use `git.diffFiles`/`git.diff` with the stash OID and explicit
+parent 1. The second parent is the saved index commit; the optional third parent
+is the untracked-files commit. Inspect those as ordinary commit diffs. No mutable
+stash selector is used for preview reads. `logs/refs/stash` changes invalidate
+history even when the tip ref is unchanged, so non-tip drops update linked views.
 
 History is topological across local branches, remote branches, commit tags and
 HEAD, with OID, parent OIDs, author name/email, ISO dates, subject and refs. A new
