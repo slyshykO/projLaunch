@@ -3,7 +3,7 @@ members = ["git-protocol", "git-server", "git-client", "git-discovery"]
 resolver = "2"
 
 [workspace.package]
-version = "0.5.4+15.ga1c040d.dirty"
+version = "0.5.4+15.ga1c040d"
 edition = "2024"
 
 [workspace.dependencies]
