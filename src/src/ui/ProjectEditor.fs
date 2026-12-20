@@ -281,7 +281,7 @@ let Dialog (initial: ProjectData) (isNew: bool) (isSaving: bool) (saveError: str
                     prop.type' "button"
                     prop.className "btn btn-xs btn-ghost"
                     prop.text "+ Add variable"
-                    prop.onClick (fun _ -> setEnvironment (environment @ [ "", "" ]))
+                    prop.onClick (fun _ -> setEnvironment (environment @ [ ("", "") ]))
                 ]
         ]
 

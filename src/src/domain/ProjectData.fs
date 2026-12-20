@@ -22,9 +22,9 @@ let private remoteEncoder (remote: Remote) =
     | Ssh(host, username) ->
         Encode.object
             [
-                "Ssh", Encode.object [ "host", Encode.string host; "username", Encode.string username ]
+                ("Ssh", Encode.object [ "host", Encode.string host; "username", Encode.string username ])
             ]
-    | Wsl distro -> Encode.object [ "Wsl", Encode.string distro ]
+    | Wsl distro -> Encode.object [ ("Wsl", Encode.string distro) ]
 
 let private serdeRemoteDecoder: Decoder<Remote> =
     Decode.oneOf
