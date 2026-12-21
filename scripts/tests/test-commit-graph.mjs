@@ -162,11 +162,15 @@ assert.equal(render({ ...tab, history: { commits: [], hasLoaded: true } }).inclu
 const namedHtml = render({ ...tab, history: { commits: namedCommits, hasLoaded: true } });
 assert.match(namedHtml, /title="refs\/heads\/feature\/x"[^>]*>feature\/x<\/span>/);
 assert.match(namedHtml, /class="commit-branch-hint[^>]*Branch line: main/);
-assert.match(namedHtml, /data-graph-member="false"/);
+assert.doesNotMatch(namedHtml, /data-graph-member|data-dimmed/);
+assert.deepEqual([...namedHtml.matchAll(/data-graph-route="(\d+)"/g)].map(match => Number(match[1])),
+    namedGraph.rows.map(row => row.color));
 // Refs occupy their own column to the left of the graph, never the message cell.
-const historyRows = markup => [...markup.matchAll(/<tr class="commit-history-row[^>]*>(.*?)<\/tr>/g)]
+const historyRows = markup => [...markup.matchAll(/<tr\b[^>]*class="commit-history-row[^>]*>(.*?)<\/tr>/g)]
     .map(match => [...match[1].matchAll(/<td\b[^>]*>(.*?)<\/td>/g)].map(cell => cell[1]));
-for (const [index, cells] of historyRows(namedHtml).entries()) {
+const renderedRows = historyRows(namedHtml);
+assert.equal(renderedRows.length, namedCommits.length);
+for (const [index, cells] of renderedRows.entries()) {
     assert.equal(cells.length, 6);
     assert.match(cells[1], /commit-graph-node/);
     assert.match(cells[2], new RegExp(`>${namedCommits[index].subject}<\/button>`));

@@ -169,3 +169,19 @@ retry, binary/empty/truncated patches, escaping and stale responses after tab cl
 Logging checks cover automatic runtime delivery, immediate errors/warnings,
 bounded batches, Unicode/errors, transport failure recovery and draining before
 native close. Rust logging tests write only to temporary directories.
+
+### History rendering in a browser
+
+After the Debug Fable compilation above, run the isolated history fixture from
+the repository root with the installed Vite server.
+
+```sh
+npx vite . --open /scripts/tests/history-render.html
+```
+
+The page reports PASS or the first failed check. It mounts the compiled history
+panel with synthetic commits and no native services. On a linear history with
+stable data, subject reads count rendered rows. The fixture also checks SVG
+opacity across merge routes, keyboard focus, pointer priority, working-tree
+changes, pagination and refreshed labels. Timing and paint cost depend on the
+browser and are outside these assertions.

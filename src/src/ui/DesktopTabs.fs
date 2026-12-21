@@ -136,30 +136,28 @@ let private commitDate (value: string) =
     | true, date -> date.ToString("yyyy-MM-dd HH:mm")
     | _ -> value
 
-let private CommitRow
-    (tab: RepositoryTab)
-    (commit: GitProtocol.Commit)
-    laneCount
-    (graphRow: CommitGraph.Row)
-    activeLine
-    onHover
-    onFocus
-    (dispatch: Msg -> unit)
+let private renderCommitRow
+    (props:
+        {|
+            tabId: string
+            commit: GitProtocol.Commit
+            graphRow: CommitGraph.Row
+            laneCount: int
+            selected: bool
+            disabled: bool
+            dispatch: Msg -> unit
+        |})
     =
-    let selected =
-        tab.selection
-        |> Option.exists (fun selection ->
-            if graphRow.uncommitted then
-                selection.commit.IsNone
-            else
-                selection.commit |> Option.exists (fun selected -> selected.oid = commit.oid))
+    let commit = props.commit
+    let graphRow = props.graphRow
+    let selected = props.selected
 
     let subjectButton =
         Html.button
             [
                 prop.type' "button"
                 prop.ariaPressed selected
-                prop.disabled (graphRow.uncommitted && tab.history.requestId.IsSome)
+                prop.disabled props.disabled
                 prop.className
                     "break-words text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-primary"
                 prop.text commit.subject
@@ -167,8 +165,7 @@ let private CommitRow
 
     Html.tr
         [
-            prop.key commit.oid
-            prop.id $"commit-{tab.id}-{commit.oid}"
+            prop.id $"commit-{props.tabId}-{commit.oid}"
             prop.className (
                 "commit-history-row "
                 + if selected then "bg-primary/10" else "hover:bg-base-200/60"
@@ -176,23 +173,19 @@ let private CommitRow
             prop.custom ("data-selected", selected)
             if not graphRow.uncommitted then
                 prop.custom ("data-history-oid", commit.oid)
-            prop.custom ("data-graph-member", (activeLine = Some graphRow.color))
+            prop.custom ("data-graph-route", graphRow.color)
             prop.style [ style.custom ("--commit-graph-color", CommitGraphView.color graphRow.color) ]
-            prop.onMouseEnter (fun _ -> onHover (Some graphRow.color))
-            prop.onMouseLeave (fun _ -> onHover None)
-            prop.onFocus (fun _ -> onFocus (Some graphRow.color))
-            prop.onBlur (fun _ -> onFocus None)
             prop.onClick (fun _ ->
-                dispatch (
+                props.dispatch (
                     if graphRow.uncommitted then
-                        SelectWorkingTree tab.id
+                        SelectWorkingTree props.tabId
                     else
-                        SelectRepositoryCommit(tab.id, commit.oid)
+                        SelectRepositoryCommit(props.tabId, commit.oid)
                 ))
             prop.children
                 [
                     CommitGraphView.References graphRow commit.refs
-                    CommitGraphView.Cell laneCount graphRow selected activeLine
+                    CommitGraphView.Cell props.laneCount graphRow selected
                     Html.td
                         [
                             prop.className "commit-subject-cell min-w-64"
@@ -224,13 +217,106 @@ let private CommitRow
                 ]
         ]
 
+// Paging rebuilds graph rows and a refresh can replace commits under the same OID.
+// Record equality short-circuits on identity and also checks refreshed labels and edges.
+let private commitRow =
+    React.memo (
+        renderCommitRow,
+        fun previous next ->
+            previous.selected = next.selected
+            && previous.disabled = next.disabled
+            && previous.laneCount = next.laneCount
+            && previous.tabId = next.tabId
+            && obj.ReferenceEquals(previous.dispatch, next.dispatch)
+            && previous.commit = next.commit
+            && previous.graphRow = next.graphRow
+    )
+
+[<Import("attachHistoryHighlight", "../interop/_HistoryHighlight.js")>]
+let private attachHistoryHighlight (table: Browser.Types.HTMLElement) : (unit -> unit) = jsNative
+
+[<ReactMemoComponent>]
+let private HistoryTable
+    (tabId: string)
+    (displayed: GitProtocol.Commit array)
+    (graph: CommitGraph.Layout)
+    (selectedOid: string option)
+    (loading: bool)
+    (hasMore: bool)
+    (dispatch: Msg -> unit)
+    =
+    let table = React.useRef<Browser.Types.HTMLElement option> None
+
+    React.useLayoutEffect (
+        (fun () ->
+            let dispose =
+                table.current |> Option.map attachHistoryHighlight |> Option.defaultValue ignore
+
+            { new IDisposable with
+                member _.Dispose() = dispose ()
+            }),
+        [| box graph |]
+    )
+
+    let tableHeader =
+        Html.thead
+            [
+                prop.className "sticky top-0 bg-base-200 z-10"
+                prop.children
+                    [
+                        Html.tr
+                            [
+                                Html.th [ prop.text "Branch / Tag" ]
+                                Html.th [ prop.text "Graph" ]
+                                Html.th [ prop.text "Commit" ]
+                                Html.th [ prop.text "Author" ]
+                                Html.th [ prop.text "Date" ]
+                                Html.th [ prop.text "Hash" ]
+                            ]
+                    ]
+            ]
+
+    let rows = ResizeArray<ReactElement>(displayed.Length + 1)
+
+    for index in 0 .. displayed.Length - 1 do
+        let commit = displayed[index]
+        let row = graph.rows[index]
+
+        rows.Add(
+            React.memoRender (
+                commitRow,
+                {|
+                    tabId = tabId
+                    commit = commit
+                    graphRow = row
+                    laneCount = graph.laneCount
+                    selected = selectedOid = Some commit.oid
+                    disabled = row.uncommitted && loading
+                    dispatch = dispatch
+                |},
+                (fun props -> props.commit.oid)
+            )
+        )
+
+    if graph.continuations.Length > 0 then
+        rows.Add(CommitGraphView.Continuation graph hasMore)
+
+    Html.table
+        [
+            prop.ref table
+            prop.className "table table-sm w-full commit-history-table"
+            prop.children
+                [
+                    Html.caption [ prop.className "sr-only"; prop.text "Commit history" ]
+                    tableHeader
+                    Html.tbody [ prop.children rows ]
+                ]
+        ]
+
 [<ReactMemoComponent>]
 let private HistoryPanel (tab: RepositoryTab) (dispatch: Msg -> unit) =
     let history = tab.history
     let loading = history.requestId.IsSome
-    let hoveredLine, setHoveredLine = React.useState<int option> None
-    let focusedLine, setFocusedLine = React.useState<int option> None
-    let activeLine = hoveredLine |> Option.orElse focusedLine
     let scrollElement = React.useRef<Browser.Types.HTMLElement option> None
     let scrollController = React.useRef<HistoryScrollController option> None
 
@@ -293,23 +379,19 @@ let private HistoryPanel (tab: RepositoryTab) (dispatch: Msg -> unit) =
         [| box selectedOid; box tab.revealRevision |]
     )
 
-    React.useEffect (
-        (fun () ->
-            setHoveredLine None
-            setFocusedLine None),
-        [| box history.commits |]
-    )
-
     let status =
         tab.workingTree
         |> Option.bind (function
-            | Ok status -> Some status
-            | Error _ -> None)
+            | Ok status when status.entries.Length > 0 -> Some status
+            | _ -> None)
+
+    // The synthetic node only depends on whether it exists and where it joins HEAD.
+    let head = status |> Option.bind (fun status -> status.head)
 
     let displayed, graph =
         React.useMemo (
             (fun () -> CommitGraph.withWorkingTree status history.commits),
-            [| box history.commits; box tab.workingTree |]
+            [| box history.commits; box status.IsSome; box head |]
         )
 
     let repositoryHeading =
@@ -352,53 +434,6 @@ let private HistoryPanel (tab: RepositoryTab) (dispatch: Msg -> unit) =
                                 prop.children [ Icons.refresh 16 ]
                                 prop.onClick (fun _ -> dispatch (RefreshRepositoryHistory tab.id))
                             ]
-                    ]
-            ]
-
-    let tableHeader =
-        Html.thead
-            [
-                prop.className "sticky top-0 bg-base-200 z-10"
-                prop.children
-                    [
-                        Html.tr
-                            [
-                                Html.th [ prop.text "Branch / Tag" ]
-                                Html.th [ prop.text "Graph" ]
-                                Html.th [ prop.text "Commit" ]
-                                Html.th [ prop.text "Author" ]
-                                Html.th [ prop.text "Date" ]
-                                Html.th [ prop.text "Hash" ]
-                            ]
-                    ]
-            ]
-
-    let historyTable () =
-        let tableBody =
-            Html.tbody
-                [
-                    for index, commit in displayed |> Array.indexed do
-                        CommitRow
-                            tab
-                            commit
-                            graph.laneCount
-                            graph.rows[index]
-                            activeLine
-                            setHoveredLine
-                            setFocusedLine
-                            dispatch
-                    if graph.continuations.Length > 0 then
-                        CommitGraphView.Continuation graph history.nextCursor.IsSome activeLine
-                ]
-
-        Html.table
-            [
-                prop.className "table table-sm w-full commit-history-table"
-                prop.children
-                    [
-                        Html.caption [ prop.className "sr-only"; prop.text "Commit history" ]
-                        tableHeader
-                        tableBody
                     ]
             ]
 
@@ -450,7 +485,13 @@ let private HistoryPanel (tab: RepositoryTab) (dispatch: Msg -> unit) =
     let historyContent =
         [
             if displayed.Length > 0 then
-                historyTable ()
+                let selectedRow =
+                    if tab.selection.IsSome && selectedOid.IsNone then
+                        Some CommitGraph.workingTreeOid
+                    else
+                        selectedOid
+
+                HistoryTable tab.id displayed graph selectedRow loading history.nextCursor.IsSome dispatch
             elif history.error.IsNone then
                 Html.p
                     [

@@ -99,7 +99,15 @@
   visibility: visible;
 }
 
-.commit-history-row[data-graph-member="true"]:not([data-selected="true"]) {
+.commit-history-table [data-dimmed] {
+  opacity: 0.2;
+}
+
+.commit-history-table [data-selected="true"] .commit-graph-node svg {
+  opacity: 1;
+}
+
+.commit-history-row[data-graph-member]:not([data-selected="true"]) {
   background-color: color-mix(in oklab, var(--commit-graph-color) 8%, transparent);
 }
 

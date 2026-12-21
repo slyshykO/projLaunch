@@ -18,10 +18,8 @@ let color index = colors[index % colors.Length]
 let private x lane = 24 + lane * 20
 let width laneCount = 48 + max 0 (laneCount - 1) * 20
 
-let private opacity activeLine colorIndex =
-    match activeLine with
-    | Some active when active <> colorIndex -> 0.2
-    | _ -> 1.0
+let private segment route =
+    svg.custom ("data-graph-segment", route)
 
 let private branchDescription (branch: CommitGraph.BranchLabel) =
     match branch.reference with
@@ -65,7 +63,7 @@ let private BranchHint (row: CommitGraph.Row) =
                 )
             ]
 
-let References (row: CommitGraph.Row) (references: string array) =
+let private referenceContent (row: CommitGraph.Row) (references: string array) =
     let referenceLabels =
         [
             for reference in references do
@@ -82,34 +80,34 @@ let References (row: CommitGraph.Row) (references: string array) =
                 prop.ariaHidden true
             ]
 
-    let referenceContent =
-        Html.div
-            [
-                prop.className (
-                    "commit-refs-content"
-                    + if references.Length = 0 then
-                          " commit-branch-context"
-                      else
-                          ""
-                )
-                prop.children
-                    [
-                        Html.div [ prop.className "commit-ref-labels"; prop.children referenceLabels ]
-                        connector
-                    ]
-            ]
+    Html.div
+        [
+            prop.className (
+                "commit-refs-content"
+                + if references.Length = 0 then
+                      " commit-branch-context"
+                  else
+                      ""
+            )
+            prop.children
+                [
+                    Html.div [ prop.className "commit-ref-labels"; prop.children referenceLabels ]
+                    connector
+                ]
+        ]
 
+let References (row: CommitGraph.Row) (references: string array) =
     Html.td
         [
             prop.className "commit-refs-cell"
             prop.children
                 [
                     if references.Length > 0 || row.branch.IsSome then
-                        referenceContent
+                        referenceContent row references
                 ]
         ]
 
-let private path dashed activeLine colorIndex (data: string) =
+let private path dashed colorIndex (data: string) =
     Svg.path
         [
             svg.d data
@@ -117,13 +115,13 @@ let private path dashed activeLine colorIndex (data: string) =
             if dashed && colorIndex = 0 then
                 svg.strokeDasharray [| 4; 4 |]
             svg.stroke (color colorIndex)
-            svg.custom ("opacity", opacity activeLine colorIndex)
+            segment colorIndex
             svg.strokeWidth 2
             svg.fill "none"
             svg.custom ("vectorEffect", "non-scaling-stroke")
         ]
 
-let private edgePath dashed activeLine (edge: CommitGraph.Edge) passing =
+let private edgePath dashed (edge: CommitGraph.Edge) passing =
     let start = x edge.fromLane
     let finish = x edge.toLane
 
@@ -133,7 +131,7 @@ let private edgePath dashed activeLine (edge: CommitGraph.Edge) passing =
         else
             $"M {start} 50"
 
-    path dashed activeLine edge.color $"{prefix} C {start} 75 {finish} 75 {finish} 100"
+    path dashed edge.color $"{prefix} C {start} 75 {finish} 75 {finish} 100"
 
 let private lines laneCount children =
     Svg.svg
@@ -148,7 +146,7 @@ let private lines laneCount children =
             svg.children children
         ]
 
-let Cell laneCount (row: CommitGraph.Row) selected activeLine =
+let Cell laneCount (row: CommitGraph.Row) selected =
     let description =
         match row.uncommitted, row.parents.Length with
         | true, _ -> "Uncommitted changes"
@@ -194,7 +192,7 @@ let Cell laneCount (row: CommitGraph.Row) selected activeLine =
                 svg.width 22
                 svg.height 22
                 svg.viewBox (0, 0, 22, 22)
-                svg.custom ("opacity", if selected then 1.0 else opacity activeLine row.color)
+                segment row.color
                 svg.custom ("focusable", false)
                 svg.children nodeCircles
             ]
@@ -213,17 +211,16 @@ let Cell laneCount (row: CommitGraph.Row) selected activeLine =
             laneCount
             [
                 for edge in row.passing do
-                    edgePath row.dashedBelow activeLine edge true
+                    edgePath row.dashedBelow edge true
                 if row.incoming then
-                    path row.dashedAbove activeLine row.color $"M {x row.lane} 0 L {x row.lane} 50"
+                    path row.dashedAbove row.color $"M {x row.lane} 0 L {x row.lane} 50"
                 for edge in row.joining do
                     path
                         row.dashedAbove
-                        activeLine
                         edge.color
                         $"M {x edge.fromLane} 0 C {x edge.fromLane} 25 {x edge.toLane} 25 {x edge.toLane} 50"
                 for edge in row.parents do
-                    edgePath row.dashedBelow activeLine edge false
+                    edgePath row.dashedBelow edge false
             ]
 
     Html.td
@@ -238,7 +235,7 @@ let Cell laneCount (row: CommitGraph.Row) selected activeLine =
             prop.children [ Html.span [ prop.className "sr-only"; prop.text description ]; edges; node ]
         ]
 
-let Continuation (graph: CommitGraph.Layout) hasMore activeLine =
+let Continuation (graph: CommitGraph.Layout) hasMore =
     let continuationLines =
         lines
             graph.laneCount
@@ -248,7 +245,7 @@ let Continuation (graph: CommitGraph.Layout) hasMore activeLine =
                         [
                             svg.d $"M {x index} 0 L {x index} 80"
                             svg.stroke (color lane.color)
-                            svg.custom ("opacity", opacity activeLine lane.color)
+                            segment lane.color
                             svg.strokeWidth 2
                             svg.strokeDasharray [| 3; 3 |]
                             svg.custom ("vectorEffect", "non-scaling-stroke")
@@ -257,6 +254,8 @@ let Continuation (graph: CommitGraph.Layout) hasMore activeLine =
 
     Html.tr
         [
+            // Replace the old page boundary so appending rows needn't move it through the table.
+            prop.key $"continuation-{graph.rows.Length}"
             prop.className "commit-graph-continuation"
             prop.children
                 [

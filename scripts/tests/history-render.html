@@ -1,0 +1,113 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>History rendering regression</title>
+<link rel="stylesheet" href="../../src/index.css">
+<pre id="result">Running history checks…</pre>
+<div id="root" style="height: 500px"></div>
+<script type="module">
+    import React from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { flushSync } from 'react-dom';
+    import { HistoryPanel } from '../../src/bin/fable-js/src/ui/DesktopTabs.js';
+
+    const result = document.querySelector('#result');
+    const root = createRoot(document.querySelector('#root'));
+    const check = (condition, message) => {
+        if (!condition) throw new Error(message);
+    };
+    let reads = 0;
+    const commit = (oid, ...parents) => ({
+        oid, parents, refs: [], authorName: 'Author', authorEmail: 'author@example.test',
+        commitDate: '2026-12-21T00:00:00Z',
+        get subject() { reads++; return 'Commit ' + oid; },
+    });
+    const status = head => ({ tag: 0, fields: [{ head, entries: [{}] }] });
+    const history = commits => ({ commits, hasLoaded: true });
+    const row = oid => document.getElementById('commit-test-' + oid);
+    const button = oid => row(oid).querySelector('button');
+    let message;
+    const dispatch = value => { message = value; };
+    let tab = { id: 'test', name: 'Fixture', root: '/fixture', historyView: { scroll: {} } };
+    function render(changes, expected) {
+        tab = { ...tab, ...changes };
+        reads = 0;
+        flushSync(() => root.render(React.createElement(HistoryPanel, { tab, dispatch })));
+        if (expected !== undefined) check(reads === expected, `Expected ${expected} row renders, got ${reads}`);
+    }
+    const mouse = (target, type, relatedTarget = null) =>
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, relatedTarget }));
+
+    try {
+        // For linear history with stable objects only the row body reads the subject.
+        const commits = Array.from({ length: 1000 }, (_, i) => commit(String(i), String(i + 1)));
+        render({ history: history(commits), workingTree: status('0') }, 1000);
+        check(!row('working-tree').hasAttribute('data-history-oid'), 'Synthetic scroll anchor');
+        check(button('working-tree').ariaPressed === 'false', 'Empty selection');
+        button('0').click();
+        check(message.cases()[message.tag] === 'SelectRepositoryCommit' && message.fields[1] === '0', 'Commit click');
+        render({ selection: { commit: commits[0] } }, 1);
+        render({ selection: { commit: commits[1] } }, 2);
+        check(button('0').ariaPressed === 'false' && button('1').ariaPressed === 'true', 'Moved selection');
+        render({ historyView: { scroll: { top: 10 } } }, 0);
+        render({ workingTree: status('0') }, 0);
+        button('working-tree').click();
+        check(message.cases()[message.tag] === 'SelectWorkingTree', 'Working tree click');
+        render({ selection: {} }, 1);
+        check(button('working-tree').ariaPressed === 'true', 'Explicit working tree selection');
+        render({ history: { ...tab.history, requestId: 'loading' } }, 0);
+        check(button('working-tree').disabled, 'Disable working tree during loading');
+        render({ history: history([...commits, commit('1000')]) }, 1);
+        check(!button('working-tree').disabled, 'Enable working tree after loading');
+        reads = 0;
+        button('1').focus();
+        mouse(button('2'), 'mouseover');
+        mouse(button('2'), 'mouseout');
+        button('1').blur();
+        check(reads === 0, 'Focus or hover rendered row bodies');
+        render({ workingTree: status('1') });
+        check(row('0').querySelector('path[stroke-dasharray]'), 'Updated working tree HEAD');
+
+        const merge = [commit('merge', 'main', 'side'), commit('main', 'base'), commit('side', 'base')];
+        render({ history: history(merge), workingTree: undefined, selection: { commit: merge[0] } });
+        check(!row('working-tree'), 'Remove working tree');
+        const opacity = element => getComputedStyle(element).opacity;
+        const paths = element => Array.from(element.querySelectorAll('path'), opacity).join(',');
+        button('main').focus();
+        mouse(button('side'), 'mouseover');
+        check(paths(row('merge')) === '0.2,1', 'Merge parent routes');
+        check(paths(row('main')) === '1,0.2,0.2', 'Passing route');
+        check(paths(document.querySelector('.commit-graph-continuation')) === '0.2,1', 'Continuation routes');
+        check(opacity(row('merge').querySelector('.commit-graph-node svg')) === '1', 'Selected ring stays visible');
+        check(row('side').hasAttribute('data-graph-member'), 'Hover takes priority');
+        mouse(button('side'), 'mouseout', row('side'));
+        check(paths(row('merge')) === '0.2,1', 'Movement within a row');
+        mouse(row('side'), 'mouseout');
+        check(paths(row('merge')) === '1,0.2', 'Restore keyboard focus on exit');
+        const base = { ...commit('base'), refs: ['refs/heads/release'] };
+        render({ history: history([...merge, base]) });
+        check(!document.querySelector('[data-dimmed], [data-graph-member]'), 'Clear highlights on page change');
+        check(row('main').textContent.includes('release'), 'Ref on a later page updates earlier labels');
+        check(document.activeElement === button('main'), 'Keep focus on pagination');
+        mouse(row('side'), 'mouseover');
+        check(paths(row('base')) === '0.2,1', 'Joining route');
+        const changed = { ...merge[0], subject: 'Edited', refs: ['refs/heads/new'] };
+        render({ history: history([changed, ...merge.slice(1), base]) });
+        check(button('merge').textContent === 'Edited' && row('main').textContent.includes('new'), 'Refresh under same OID');
+
+        render({ history: history(Array.from({ length: 9 }, (_, i) => commit(String(i)))), selection: undefined });
+        mouse(row('8'), 'mouseover');
+        check(opacity(row('0').querySelector('svg[data-graph-segment]')) === '0.2', 'Repeated palette color');
+        check(opacity(row('8').querySelector('svg[data-graph-segment]')) === '1', 'Active route');
+        render({ history: history([commit('8')]) });
+        check(!row('8').hasAttribute('data-graph-member'), 'Reused row with a different route');
+        mouse(row('8'), 'mouseover');
+        const oldRow = row('8');
+        root.unmount();
+        mouse(oldRow, 'mouseover');
+        check(!oldRow.hasAttribute('data-graph-member'), 'Dispose highlight controller');
+        result.textContent = 'PASS history rendering, selection, pagination, focus and graph highlighting';
+    } catch (error) {
+        result.textContent = 'FAIL ' + error.message;
+        throw error;
+    }
+</script>
